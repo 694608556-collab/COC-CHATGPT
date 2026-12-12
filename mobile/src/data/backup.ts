@@ -160,9 +160,10 @@ const characterSchema = z.object({
   createdAt: string,
   updatedAt: string
 })
+// 旧版桌面备份可能只隐藏表情。合并选项后仍只向原生写入既有的八个字段。
 const filterSchema = z.object(
-  Object.fromEntries(Object.keys(DEFAULT_FILTER_PRESET).map((key) => [key, z.boolean().optional()]))
-)
+  Object.fromEntries([...Object.keys(DEFAULT_FILTER_PRESET), 'hideStickers'].map((key) => [key, z.boolean().optional()]))
+).transform(({ hideStickers, ...filters }) => hideStickers ? { ...filters, hideImages: true } : filters)
 const payloadSchema = z.object({
   schemaVersion: z.union([z.literal(1), z.literal(2)]),
   exportedAt: string,

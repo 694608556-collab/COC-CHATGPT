@@ -1,3 +1,4 @@
+import { filterMediaText } from '../../../src/shared/log-filter'
 import { renderLogText, renderWordHtml } from '../../../src/shared/document-renderer'
 import type { FilterPreset, SessionRecord, ModuleRecord, NormalizedLog } from '../../../src/shared/types'
 import { textPdf } from './pdf'
@@ -90,7 +91,9 @@ export async function createExport(
       .map(
         (s) =>
           (combined ? s.record.name + ' · ' + (s.record.playDate || '') + '\r\n\r\n' : '') +
-          (s.record.rawContent ? renderLogText(s.log, filters) : s.record.manualContent)
+          (s.record.rawContent
+            ? renderLogText(s.log, filters)
+            : filterMediaText(s.record.manualContent!, filters))
       )
       .join('\r\n\r\n')
   if (format === 'txt') return { name, mime: 'text/plain', bytes: new TextEncoder().encode(text) }

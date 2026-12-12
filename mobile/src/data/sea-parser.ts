@@ -3,7 +3,7 @@ export { applyLogFilters } from '../../../src/shared/log-filter'
 
 export const SEA_LOG_HOST = 'log.weizaima.com'
 export const SEA_API_HOST = 'dice-api.weizaima.com'
-export const SEA_PARSER_VERSION = 1
+export const SEA_PARSER_VERSION = 2
 
 export interface ParsedSeaLogUrl {
   normalizedUrl: string
@@ -96,8 +96,13 @@ export function normalizeSeaResponse(payload: unknown, sourceUrl?: string): Norm
     const source = item as Record<string, unknown>
     const text = asText(firstValue(source, ['text', 'content', 'message', 'msg', 'rawMessage']))
     const displayName =
-      asText(firstValue(source, ['displayName', 'nickname', 'name', 'senderName', 'userName'])) ||
-      '未知发言者'
+      ['displayName', 'nickname', 'name', 'senderName', 'userName']
+        .map((key) => asText(source[key]).trim())
+        .find(Boolean) || '未署名'
+    // Uniform IDs include the platform. Preserve other namespaces to avoid false QQ matches.
+    const account = ['platformAccount', 'uniformId', 'IMUserId', 'userId', 'uid', 'qq']
+      .map((key) => asText(source[key]).trim())
+      .find((id) => id && id !== '0' && !id.includes('coc:deleted:'))
     const type = asText(firstValue(source, ['type', 'messageType', 'msgType'])) || 'text'
     const commandFlag =
       Boolean(firstValue(source, ['isDiceCommand', 'dice', 'isCommand'])) || /^\s*[.!。]\S+/.test(text)
@@ -112,13 +117,13 @@ export function normalizeSeaResponse(payload: unknown, sourceUrl?: string): Norm
           firstValue(source, ['timestamp', 'time', 'createdAt', 'datetime', 'date'])
         ),
         displayName,
-        platformAccount: asText(firstValue(source, ['platformAccount', 'userId', 'uid', 'qq'])) || undefined,
+        platformAccount: account?.replace(/^QQ:(?=\d+$)/i, ''),
         text,
         type,
         isDiceCommand: commandFlag,
         isOffTopic: offTopicFlag,
         images: normalizeImages(firstValue(source, ['images', 'imageList', 'attachments'])),
-        raw: source
+        raw: Object.prototype.hasOwnProperty.call(source, '__logbook110') ? { seaOriginal: source } : source
       }
     ]
   })

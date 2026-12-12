@@ -1,3 +1,5 @@
+import { ReadingOptions } from '../../../../../src/shared/LogbookTools'
+import type { FilterPreset } from '../../../../../src/shared/types'
 import type { ArchiveLocation } from '../../../data/native'
 import type { SavedDocument } from '../../../data/native'
 import type { MobileSnapshot } from '../../../data/types'
@@ -32,6 +34,7 @@ export function DataSettings(props: {
   onZipBackup(): void
   onTheme(theme: 'light' | 'dark'): void
   onSettings(settings: SettingsPatch): void
+  onReadingOptions(patch: Partial<FilterPreset>): Promise<void>
   onAutoBackup(): void
   lastAutoBackupAt?: number
   onClear(): void
@@ -98,34 +101,14 @@ export function DataSettings(props: {
             重试保存设置
           </button>
         )}
-        <div className="settings-option-grid">
-          {Object.entries({
-            hideDiceCommands: '隐藏骰指令',
-            hideImages: '隐藏图片链接',
-            hideOffTopic: '隐藏题外话',
-            hideTime: '隐藏时间',
-            hidePlatformAccount: '隐藏平台账号',
-            hideYearMonthDay: '隐藏年月日'
-          }).map(([key, label]) => (
-            <label className="check" key={key}>
-              <input
-                disabled={props.settingsDisabled}
-                type="checkbox"
-                checked={
-                  props.snapshot.settings.filterPreset[
-                    key as keyof typeof props.snapshot.settings.filterPreset
-                  ]
-                }
-                onChange={(e) =>
-                  props.onSettings({
-                    filterPreset: { [key]: e.target.checked }
-                  })
-                }
-              />
-              {label}
-            </label>
-          ))}
-        </div>
+        <fieldset className="reading-options settings-option-grid" disabled={props.settingsDisabled}>
+          <ReadingOptions
+            preset={props.snapshot.settings.filterPreset}
+            onPreset={props.onReadingOptions}
+            all
+            batched
+          />
+        </fieldset>
       </section>
       <section className="panel settings-panel">
         <h2>显示主题</h2>
@@ -307,7 +290,7 @@ export function DataSettings(props: {
         </button>
       </section>
       <footer className="settings-version" role="region" aria-label="版本说明">
-        <p>COC 跑团记录簿 · 1.0.8</p>
+        <p>COC 跑团记录簿 · 1.1.0</p>
         <p>数据仅本机保存、无账户</p>
         <p>仅海豹链接相关联网</p>
         <p>应用制作：亦如长风万里沙</p>

@@ -23,7 +23,10 @@ import { DataSettings } from './components/DataSettings'
 import { ArchiveGate } from './components/ArchiveGate'
 import { RestoreDialog } from './components/RestoreDialog'
 import { LogReader } from './components/LogReader'
-import { editBodyText } from '../data/body-text-edit'
+import { LogbookTools } from '../../../src/shared/LogbookTools'
+import { hasLogEdits, parseManual, reconcileLog, type LogAction, type ManualFormat } from '../../../src/shared/logbook'
+import { organizeRecords, prepareStructuredEdit } from '../data/organize-records'
+import { useReadingOptions } from './useReadingOptions'
 import { useDisplaySize } from './useDisplaySize'
 import { Editor } from './components/Editor'
 import { ConfirmDialog } from './components/ConfirmDialog'
@@ -166,6 +169,25 @@ export function MobileApp({
     deferredRef.current = ids
     setDeferredRecords(ids)
   }
+  /** 只读一批正文，检查与当前概览同一版本，不修改延迟读取集合。 */
+  async function readBodies(wanted: string[]): Promise<MobileSnapshot> {
+    if (!native) throw new Error('本机数据尚未读取。')
+    let checked: MobileSnapshot
+    if (Capacitor.getPlatform() === 'android') {
+      const source = await port.createExportSource({ ids: wanted, expectedRevision: native.revision })
+      try {
+        if (source.revision !== native.revision) throw new Error('数据已变化，请重新读取。')
+        checked = await readLocalInBackground({ ...source, url: Capacitor.convertFileSrc(source.fileUri) })
+      } finally {
+        await port.releaseExportSource({ id: source.id })
+      }
+    } else {
+      const result = await port.getRecordContent({ ids: wanted, expectedRevision: native.revision })
+      if (result.revision !== native.revision) throw new Error('数据已变化，请重新读取。')
+      checked = await readInBackground(result.json)
+    }
+    return checked
+  }
   /**
    * 按需读取并整批核对正文，失败不将概览误作完整正文。
    * @param ids - 请求读取的场次 ID；重复、已读和已不存在的目标不会重复请求。
@@ -188,20 +210,7 @@ export function MobileApp({
     if (!wanted.length) return current
     if (!native) throw new Error('本机数据尚未读取。')
     setNotice('正在读取已保存正文…')
-    let checked: MobileSnapshot
-    if (Capacitor.getPlatform() === 'android') {
-      const source = await port.createExportSource({ ids: wanted, expectedRevision: native.revision })
-      try {
-        if (source.revision !== native.revision) throw new Error('数据已变化，请重新读取。')
-        checked = await readLocalInBackground({ ...source, url: Capacitor.convertFileSrc(source.fileUri) })
-      } finally {
-        await port.releaseExportSource({ id: source.id })
-      }
-    } else {
-      const result = await port.getRecordContent({ ids: wanted, expectedRevision: native.revision })
-      if (result.revision !== native.revision) throw new Error('数据已变化，请重新读取。')
-      checked = await readInBackground(result.json)
-    }
+    const checked = await readBodies(wanted)
     const next = mergeRecordContent(current, checked, wanted)
     const loaded = new Set(wanted)
     replaceDeferred(new Set([...deferredRef.current].filter((id) => !loaded.has(id))))
@@ -212,6 +221,12 @@ export function MobileApp({
   const [batchCheck, setBatchCheck] = useState(false)
   const [page, setPage] = useState<'records' | 'characters' | 'settings'>('records')
   const [record, setRecord] = useState<SessionRecord>()
+  const [tools, setTools] = useState<{ moduleId: string; recordId?: string; revision: number }>()
+  const [readingPreset, updateReadingPreset] = useReadingOptions(snapshot.settings.filterPreset,
+    (filterPreset) => persistSettings({ filterPreset }))
+  // 新阅读选项跟随设备，避免将原生旧版不认识的设置字段写入业务快照。
+  const viewSnapshot = { ...snapshot, settings: { ...snapshot.settings, filterPreset: readingPreset } }
+  const toolsModule = tools && snapshot.modules.find((m) => m.id === tools.moduleId)
   // 正文返回产生的临时定位目标；下一次点击消费，不写入业务数据。
   const [lastReadRecordId, setLastReadRecordId] = useState<string>()
   // 主页面切换开启普通列表；正文返回仍由 Records 单独定位。
@@ -359,7 +374,7 @@ export function MobileApp({
     const controller = new AbortController(),
       { moduleId, query } = searchRequest,
       revision = native.revision
-    const preset = snapshot.settings.filterPreset
+    const preset = readingPreset
     const ids = snapshot.records.filter((row) => row.moduleId === moduleId).map((row) => row.id)
     const old = bodySearchResults[moduleId]
     if (old?.revision === revision && old.query === query.trim() && old.presetKey === JSON.stringify(preset))
@@ -407,14 +422,14 @@ export function MobileApp({
     preview,
     tablePreview,
     page,
-    snapshot.settings.filterPreset,
+    readingPreset,
     snapshot.records
   ])
   const availableBodySearch = Object.fromEntries(
     Object.entries(bodySearchResults).filter(
       ([, result]) =>
         result.revision === native?.revision &&
-        result.presetKey === JSON.stringify(snapshot.settings.filterPreset)
+        result.presetKey === JSON.stringify(readingPreset)
     )
   )
   async function commit(next: MobileSnapshot) {
@@ -465,6 +480,7 @@ export function MobileApp({
     setSnapshot(validated)
     setNative((current) => current && { ...current, json, revision })
     document.documentElement.dataset.theme = validated.settings.theme
+    return { snapshot: validated, revision }
   }
   /**
    * 确认危险操作后发送轻量列表命令；安全提交失败时维持当前数据。
@@ -522,7 +538,8 @@ export function MobileApp({
         // 检测弹窗持有本轮真实计数；避免每场结果再让外层整张列表重绘。
         if (!onResult)
           setNotice(`正在检测：${completed}/${total}，成功 ${succeeded}，失败 ${failed}。整批尚未保存。`)
-      }
+      },
+      { deferred: deferredRef.current, read: readBodies }
     )
     if (saved) {
       const updates = new Map(fetched.map((r) => [r.id, r]))
@@ -573,7 +590,11 @@ export function MobileApp({
           setNotice(`正在获取正文：${completed}/${total}，成功 ${succeeded}，失败 ${failed}。尚未保存。`)
       }
     })
-    const updates = new Map(fetched.map((item) => [item.id, item]))
+    const updates = new Map(fetched.map((item, index) => [
+      item.id, item.status === 'valid'
+        ? reconcileLog(item, targets[index], complete.records.filter((row) => row.moduleId === item.moduleId))
+        : item
+    ]))
     const next = { ...complete, records: complete.records.map((item) => updates.get(item.id) ?? item) }
     if (targets.length) await commit(next)
     if (record) setRecord(next.records.find((r) => r.id === record.id))
@@ -1036,6 +1057,14 @@ export function MobileApp({
       window.dispatchEvent(new Event('logbook-dropdown-close'))
       return
     }
+    if (document.querySelector('.body-edit-backdrop')) {
+      if (!busyLock.current) window.dispatchEvent(new Event('logbook-body-cancel'))
+      return
+    }
+    if (tools) {
+      if (!busyLock.current) setTools(undefined)
+      return
+    }
     if (tableImporting) {
       tableAbort.current?.abort()
       setNotice('正在取消表格导入…')
@@ -1154,36 +1183,50 @@ export function MobileApp({
       }
     })
   }
-  /**
-   * 提交草稿并复用已校验候选；普通编辑使用按钮/页内状态，来源变化保留明确进度。
-   * @param draft - 编辑页的完整草稿；存储拒绝时不关闭编辑或展示成功。
-   * @returns 无返回值；失败交回编辑页显示并保留草稿。
-   */
-  /** @param messageId 原消息ID。 @param text 确认后的完整文字。 @param revision 打开草稿时版本。
-   * @returns 保存后resolve，无返回值。失败抛错，沿用完整校验及CAS事务。 */
-  async function persistBodyText(messageId: string, text: string, revision: number, speaker: string): Promise<void> {
-    if (!record || !native || busyLock.current) throw new Error('正在处理其他操作，请稍后保存。')
-    if (nativeRef.current?.revision !== revision) throw new Error('数据已变化，请取消后重新打开正文。')
+  /** 先校验目标模组的全部正文，避免在概览上编辑、漏算同账号发言。 */
+  function openTools(moduleId: string, recordId?: string) {
+    if (!native) return
+    void perform(async () => {
+      await loadContent(snapshot.records.filter((row) => row.moduleId === moduleId).map((row) => row.id))
+      setTools({ moduleId, recordId, revision: native.revision })
+    }, 'read')
+  }
+
+  /** 保留打开时的版本，整库完整读取并校验，原生 CAS 提交成功才发布新正文。 */
+  async function persistLogAction(
+    moduleId: string,
+    recordId: string,
+    action: LogAction,
+    revision: number
+  ): Promise<void> {
+    if (!native || busyLock.current) throw new Error('正在处理其他操作，请稍后保存。')
+    if (nativeRef.current?.revision !== revision || native.revision !== revision)
+      throw new Error('数据已变化，请取消后重新打开正文。')
     busyLock.current = true
     setBusy(true)
     try {
+      searchAbort.current?.abort()
+      await searchQueue.current
+      if (searchCleanupFailure.current) throw searchCleanupFailure.current
       const current = await loadContent(snapshot.records.map((row) => row.id))
-      const original = current.records.find((row) => row.id === record.id)
-      if (!original) throw new Error('场次已不存在。')
-      const updated = { ...editBodyText(original, messageId, text, speaker), updatedAt: new Date().toISOString() }
-      await commit({
-        ...current,
-        records: current.records.map((row) => (row.id === updated.id ? updated : row))
-      })
-      setRecord(updated)
-      setNotice('正文修改已保存。')
+      const saved = await commit(organizeRecords(current, moduleId, recordId, action))
+      if (record) setRecord(saved.snapshot.records.find((row) => row.id === record.id))
+      // 连续修改团员时，只让本次保存所属的名册使用原生提交返回的新版本。
+      if ((action.kind === 'rename' || action.kind === 'syncManualRoles') && tools) {
+        setTools((opened) => (opened === tools ? { ...tools, revision: saved.revision } : opened))
+      }
+      setNotice(action.kind === 'syncManualRoles' ? '手动场次的团员身份已同步。' : action.kind === 'delete' ? '发言已删除，可在正文整理中恢复。' : '正文修改已保存。')
+    } catch (error) {
+      setNotice('')
+      throw error
     } finally {
       busyLock.current = false
       setBusy(false)
     }
   }
 
-  async function persistEdit(draft: Edit) {
+  /** 提交失败时保持编辑草稿；带整理数据的手动场次必须与其完整正文一同提交。 */
+  async function persistEdit(draft: Edit, format?: ManualFormat) {
     if (!editing || busyLock.current) return
     busyLock.current = true
     setBusy(true)
@@ -1199,9 +1242,30 @@ export function MobileApp({
     setSaveStatus(quiet ? '保存中…' : '')
     if (!quiet) setNotice('正在保存变更…')
     try {
-      const result = await saveEdit(port, snapshot, draft, editing.revision)
-      setSnapshot(result.snapshot)
-      setNative((current) => current && { ...current, json: result.json, revision: result.revision })
+      if (nativeRef.current?.revision !== editing.revision) throw new Error('数据已变化，请重新打开场次。')
+      if (draft.kind === 'record' && previous && hasLogEdits(previous) &&
+          (draft.value.sourceType !== previous.sourceType || draft.value.link !== previous.link)) {
+        throw new Error('本场有本地修改。更换来源前，请先备份并在「正文整理」中恢复原始正文。')
+      }
+      if (draft.kind === 'record' && (
+        (previous?.rawContent && previous.moduleId !== draft.value.moduleId) ||
+        (draft.value.sourceType === 'manual' &&
+          (previous?.rawContent || format || parseManual(draft.value.manualContent ?? '').log))
+      )) {
+        if (previous?.sourceType === 'manual' && previous.rawContent && !hasLogEdits(previous) && (
+          previous.manualContent !== draft.value.manualContent || format
+        ) && !(await confirmOperation('手动原文或格式已修改。重新解析会替换本场已有的整理、改名和删除记录，继续保存？'))) {
+          setSaveStatus('')
+          return
+        }
+        const complete = await loadContent(snapshot.records.map((row) => row.id))
+        await commit(await prepareStructuredEdit(complete, draft, format))
+        setNotice('')
+      } else {
+        const result = await saveEdit(port, snapshot, draft, editing.revision)
+        setSnapshot(result.snapshot)
+        setNative((current) => current && { ...current, json: result.json, revision: result.revision })
+      }
       setEditing(undefined)
       setRecord(undefined)
       if (quiet) setSaveStatus('已保存')
@@ -1222,6 +1286,7 @@ export function MobileApp({
     const state = await (prefetched ?? port.getOverview())
     const data = state.json ? await readOverviewInBackground(state.json) : emptySnapshot()
     const deferred = deferredIds(data, state.deferredRecordIds)
+    setTools(undefined)
     setSnapshot(data)
     replaceDeferred(deferred)
     setNative({ ...state, json: null })
@@ -1433,6 +1498,7 @@ export function MobileApp({
         () => {
           setSnapshot((current) => ({ ...current, settings: batch.desired, exportedAt: batch.exportedAt }))
           setNative((current) => current && { ...current, json: null, revision: batch.revision })
+          setTools((opened) => opened && { ...opened, revision: batch.revision })
         }
       )
       clearTimeout(settingsStatusTimer.current)
@@ -1522,7 +1588,7 @@ export function MobileApp({
           <img src="icon.png" alt="" />
           <strong>COC 跑团记录簿</strong>
         </div>
-        <span className="version">1.0.8</span>
+        <span className="version">1.1.0</span>
       </header>
       <main
         className={page === 'settings' && !editing ? 'settings-page' : undefined}
@@ -1619,11 +1685,13 @@ export function MobileApp({
                       key={record.id}
                       record={record}
                       initialQuery={readerQuery}
-                      preset={snapshot.settings.filterPreset}
+                      preset={readingPreset}
                       busy={busy}
                       onBack={closeReader}
                       revision={native.revision}
-                      onSaveText={persistBodyText}
+                      onMessage={(action, revision) => persistLogAction(record.moduleId, record.id, action, revision)}
+                      onConfirm={confirmOperation}
+                      onOrganize={() => openTools(record.moduleId, record.id)}
                       onEdit={() => startEdit({ kind: 'record', value: record })}
                       onFetch={() => void perform(() => probe([record.id]))}
                       onReset={() => void perform(() => act({ type: 'reset', id: record.id }))}
@@ -1642,7 +1710,8 @@ export function MobileApp({
                       searchingModule={searchingModule}
                       returnRecordId={lastReadRecordId}
                       deferredRecords={deferredRecords}
-                      snapshot={snapshot}
+                      snapshot={viewSnapshot}
+                      onRoster={(moduleId) => openTools(moduleId)}
                       onBatchCheck={() => setBatchCheck(true)}
                       onNewModule={newModule}
                       onNewRecord={(moduleId) => newRecord(moduleId)}
@@ -1650,7 +1719,7 @@ export function MobileApp({
                       onAction={(action) => void perform(() => act(action))}
                       onFetch={(ids) => void perform(() => probe(ids))}
                       onExport={(ids, combined) =>
-                        setExportRequest({ ids, combined, filters: snapshot.settings.filterPreset })
+                        setExportRequest({ ids, combined, filters: readingPreset })
                       }
                       busy={busy}
                       onEditModule={(value) => startEdit({ kind: 'module', value })}
@@ -1725,7 +1794,8 @@ export function MobileApp({
                       ).length
                     }
                     archive={native.archive}
-                    snapshot={snapshot}
+                    snapshot={viewSnapshot}
+                    onReadingOptions={updateReadingPreset}
                     busy={busy}
                     settingsDisabled={busy && !settingsSaving}
                     saveStatus={settingsStatus}
@@ -1757,6 +1827,20 @@ export function MobileApp({
           </>
         )}
       </main>
+      {tools && toolsModule && (
+        <LogbookTools
+          module={toolsModule}
+          records={snapshot.records.filter((row) => row.moduleId === toolsModule.id)}
+          recordId={tools.recordId}
+          candidates={snapshot.characters
+            .filter((character) => character.moduleIds.includes(toolsModule.id) || character.moduleId === toolsModule.id)
+            .map((character) => character.basic.name)}
+          preset={readingPreset}
+          onPreset={updateReadingPreset}
+          onAction={(action) => persistLogAction(tools.moduleId, tools.recordId ?? '', action, tools.revision)}
+          onClose={() => setTools(undefined)}
+        />
+      )}
       <div
         className="navigation-dock"
         style={

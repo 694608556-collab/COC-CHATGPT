@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { previewBackup, encodeBackup, encodeArchiveBackup } from './backup'
 import { exampleBackup } from './fixtures'
+import { validateSettings } from './settings'
 import { zipSync, strToU8 } from 'fflate'
 
 describe('安卓备份校验公共边界', () => {
@@ -89,4 +90,19 @@ describe('安卓备份校验公共边界', () => {
     }
     await expect(previewBackup(strToU8(JSON.stringify(payload)))).rejects.toThrow('来源')
   })
+})
+
+it('旧桌面备份任一图片选项开启即生效，转存后继续遵循原生设置字段', async () => {
+  for (const hideImages of [true, false]) {
+    for (const hideStickers of [true, false]) {
+      const payload = exampleBackup()
+      payload.settings.filterPreset = { hideImages, hideStickers }
+      const { snapshot } = await previewBackup(strToU8(JSON.stringify(payload)))
+      const saved = validateSettings(snapshot.settings)
+      expect(saved.filterPreset.hideImages).toBe(hideImages || hideStickers)
+      expect(saved.filterPreset).not.toHaveProperty('hideStickers')
+      const result = (await previewBackup(encodeBackup(snapshot))).snapshot
+      expect(result.settings.filterPreset).toEqual(saved.filterPreset)
+    }
+  }
 })

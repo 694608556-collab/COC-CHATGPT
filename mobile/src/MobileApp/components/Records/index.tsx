@@ -27,6 +27,7 @@ export function Records(props: {
   onSearch(moduleId: string, query: string): void
   onImport(): void
   onNewModule(): void
+  onRoster(moduleId: string): void
   onNewRecord(moduleId: string): void
   onEditModule(value: ModuleRecord): void
   onNewOnline(moduleId: string): void
@@ -214,6 +215,9 @@ export function Records(props: {
                       </button>
                       <button disabled={props.busy} onClick={() => props.onNewOnline(m.id)}>
                         新增在线场次
+                      </button>
+                      <button disabled={props.busy || !records.length} onClick={() => props.onRoster(m.id)}>
+                        团员名册
                       </button>
                     </>
                   )}

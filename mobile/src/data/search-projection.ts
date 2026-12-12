@@ -125,7 +125,7 @@ export function createSearchProjectionCollector(options: SearchProjectionReadOpt
             (rawContent.sourceUrl && rawContent.sourceUrl !== record.link))
         )
           throw new Error('正文来源与场次链接不匹配。')
-        const messages = projectSearchTuples(rawContent.messages, options.preset)
+        const messages = projectSearchTuples(rawContent.messages, options.preset, rawContent.parserVersion)
         options.measurePhase?.('recordValidationMs', performance.now() - validationStarted)
         await options.stageProjection(record, messages)
         offlineRecords++

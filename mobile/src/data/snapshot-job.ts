@@ -1,3 +1,4 @@
+import { reconcileLog } from '../../../src/shared/logbook'
 import { capacity } from './capacity'
 import {
   previewBackup,
@@ -70,6 +71,9 @@ export type SnapshotJob =
       text?: string
       /** 原生支持时使用无损传输；正文总长、完整摘要及业务校验保持相同。 */
       losslessTransfer?: boolean
+      /** 当前场次的旧版编辑及当前模组的去重账号映射，作为只读依据，不直接上传。 */
+      previous?: SessionRecord
+      aliases?: SessionRecord[]
     }
   | { type: 'read-local'; source: ExportSource }
   | { type: 'upload-chunk'; id: string; index: number }
@@ -159,6 +163,9 @@ export function createSnapshotJobSession() {
         } catch {
           record = withParseFailure(record)
         }
+        // 来源发生变化时中止整批提交，不把编辑冲突当作网络错误吞掉。
+        if (record.status === 'valid' && (job.previous || job.aliases?.length))
+          record = reconcileLog(record, job.previous, job.aliases ?? [])
       }
       if (preparing !== token) throw new Error('上传准备已失效。')
       // 网络正文已经严格 JSON 解码；仍逐字段、全文及关联校验，省去编码后立即解码的往返。

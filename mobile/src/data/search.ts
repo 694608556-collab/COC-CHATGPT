@@ -1,5 +1,5 @@
 import type { FilterPreset, SessionRecord } from '../../../src/shared/types'
-import { applyLogFilters } from '../../../src/shared/log-filter'
+import { applyLogFilters, plainMessages } from '../../../src/shared/log-filter'
 
 /** 构造字面、不区分大小写的查询；空白查询不命中。
  * @param query 用户输入，匹配前去除首尾空白。
@@ -118,10 +118,5 @@ export function searchExcerpt(text: string, query: string): string {
 export function recordMessages(record: SessionRecord, preset: FilterPreset) {
   return record.rawContent
     ? applyLogFilters(record.rawContent, preset)
-    : record.manualContent !== undefined
-      ? record.manualContent
-          .split(/\r\n?|\n/)
-          .map((text, i) => ({ id: 'manual-' + i, header: '', text, images: [] }))
-          .filter((message) => message.text.trim().length > 0)
-      : []
+    : plainMessages(record.manualContent ?? '', preset)
 }
