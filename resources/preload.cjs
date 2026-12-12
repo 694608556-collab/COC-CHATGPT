@@ -27,6 +27,8 @@ contextBridge.exposeInMainWorld('coc', {
     move: (id, direction) => invoke('modules:move', { id, direction })
   },
   records: {
+    organize: (moduleId, recordId, action, versions) =>
+      invoke('records:organize', { moduleId, recordId, action, versions }),
     editMessage: (id, messageId, text, speaker, expectedUpdatedAt) =>
       invoke('records:edit-message', { id, messageId, text, speaker, expectedUpdatedAt }),
     create: (input) => invoke('records:create', input),

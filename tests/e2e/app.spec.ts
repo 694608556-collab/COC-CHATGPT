@@ -5,7 +5,8 @@ import os from 'node:os'
 import path from 'node:path'
 
 const projectRoot = path.resolve(import.meta.dirname, '../..')
-const executablePath = path.join(projectRoot, 'node_modules', 'electron', 'dist', 'electron.exe')
+const executablePath =
+  process.env.COC_E2E_EXECUTABLE || path.join(projectRoot, 'node_modules', 'electron', 'dist', 'electron.exe')
 
 function cleanEnvironment(dataDirectory: string): Record<string, string> {
   const environment: Record<string, string> = {}
@@ -22,7 +23,11 @@ async function launch(dataDirectory: string): Promise<ElectronApplication> {
     executablePath,
     // isolate the Electron user data so a second instance never hits the
     // single instance lock and nothing is written to the real profile
-    args: ['.', `--user-data-dir=${dataDirectory}`],
+    args: [
+      ...(process.env.COC_E2E_EXECUTABLE ? [] : ['.']),
+      `--user-data-dir=${dataDirectory}`,
+      ...(process.env.COC_E2E_NO_SANDBOX === '1' ? ['--no-sandbox'] : [])
+    ],
     cwd: projectRoot,
     env: cleanEnvironment(dataDirectory)
   })
@@ -65,9 +70,7 @@ test('real desktop shell persists data and isolates Node', async () => {
     expect(resizeInfo.clamped[1]).toBeGreaterThanOrEqual(640)
     await page.waitForTimeout(300)
     expect(
-      await page.locator('.app-shell').evaluate((element) =>
-        getComputedStyle(element).borderRadius
-      )
+      await page.locator('.app-shell').evaluate((element) => getComputedStyle(element).borderRadius)
     ).toBe('0px')
     await page.evaluate(() => document.fonts.ready)
     const loadedFonts = await page.evaluate(() => Array.from(document.fonts).map((font) => font.family))
@@ -81,7 +84,9 @@ test('real desktop shell persists data and isolates Node', async () => {
     await expect(page.locator('.window-controls button')).toHaveCount(3)
     const titleIcon = page.locator('.app-icon')
     await expect(titleIcon).toBeVisible()
-    expect(await titleIcon.evaluate((element) => (element as HTMLImageElement).naturalWidth)).toBeGreaterThan(0)
+    expect(await titleIcon.evaluate((element) => (element as HTMLImageElement).naturalWidth)).toBeGreaterThan(
+      0
+    )
     expect(
       await page.evaluate(() => ({
         require: typeof Reflect.get(window, 'require'),
@@ -93,14 +98,13 @@ test('real desktop shell persists data and isolates Node', async () => {
     await expect(page.locator('.module-header')).not.toContainText('深色')
     await expect(page.locator('.module-header')).not.toContainText('浅色')
     await page.getByRole('button', { name: '+ 新建模组' }).click()
-    await page.getByRole('dialog', { name: '新建模组' })
-      .getByRole('button', { name: '取消' }).click()
+    await page.getByRole('dialog', { name: '新建模组' }).getByRole('button', { name: '取消' }).click()
     await page.getByRole('button', { name: '选项预设' }).click()
     const preset = page.getByRole('dialog', { name: '选项预设' })
     await expect(preset).not.toContainText('首行缩进对齐')
     await expect(preset).not.toContainText('深色模式展示')
     const imageFilter = preset.getByRole('button', {
-      name: /表情图片过滤/
+      name: /隐藏图片和表情包/
     })
     await expect(imageFilter).not.toHaveClass(/active/)
     await imageFilter.click()
@@ -138,18 +142,23 @@ test('real desktop shell persists data and isolates Node', async () => {
     await page.getByRole('button', { name: '保存模组' }).click()
     await expect(page.getByRole('button', { name: '暗影循迹', exact: true })).toBeVisible()
     await page.locator('.module-card').first().getByRole('button', { name: '删除' }).click()
-    await expect(page.getByRole('dialog', { name: '删除模组' }))
-      .toContainText('角色卡会保留')
-    await page.getByRole('dialog', { name: '删除模组' })
-      .getByRole('button', { name: '取消' }).click()
+    await expect(page.getByRole('dialog', { name: '删除模组' })).toContainText('角色卡会保留')
+    await page.getByRole('dialog', { name: '删除模组' }).getByRole('button', { name: '取消' }).click()
 
     await page.getByRole('button', { name: '+ 添加场次' }).click()
     await page.getByLabel('手动记录正文').fill('雨落在窗上。')
     await page.getByLabel('跑团日期').fill('2025-03-08')
     await page.getByRole('button', { name: '保存场次' }).click()
-    // exact 匹配：场次行的删除按钮 aria-label 是“删除场次 暗影循迹第 1 场”，
-    // 非精确匹配会同时命中它而触发 strict mode 冲突
-    await expect(page.getByRole('button', { name: '暗影循迹第 1 场', exact: true })).toBeVisible()
+    // 默认场次名只显示编号，先按模组限定范围，避免误选其他模组的同号场次。
+    const campaign = page.locator('.module-card').filter({
+      has: page.getByRole('button', { name: '暗影循迹', exact: true })
+    })
+    const session = campaign.getByRole('row').filter({
+      has: page.getByRole('button', { name: '第 1 场', exact: true })
+    })
+    await expect(session.getByRole('button', { name: '第 1 场', exact: true })).toBeVisible()
+    await expect(session.getByRole('cell', { name: '手动内容', exact: true })).toBeVisible()
+    await expect(session.getByRole('cell', { name: '2025-03-08', exact: true })).toBeVisible()
     await page.getByRole('button', { name: '导入表格' }).click()
     const importDialog = page.getByRole('dialog', { name: '导入表格' })
     await expect(importDialog).toContainText('PC1/PL1')
@@ -182,7 +191,7 @@ test('real desktop shell persists data and isolates Node', async () => {
       await expect(page.locator('.row-actions').first().getByRole('button', { name: label })).toBeVisible()
     }
 
-    await page.getByLabel('选择 暗影循迹第 1 场').check()
+    await session.getByRole('checkbox', { name: '选择 第 1 场', exact: true }).check()
     await page.getByRole('button', { name: '批量合成' }).click()
     await expect(page.getByRole('dialog', { name: '批量合成' })).toContainText('按场次当前顺序合成为一个文件')
     await page.getByRole('dialog', { name: '批量合成' }).getByRole('button', { name: '取消' }).click()
@@ -199,11 +208,18 @@ test('real desktop shell persists data and isolates Node', async () => {
         name: '暗影循迹'
       })
       .check()
-    await expect(page.locator('.skill-editor .skill-row:not(.skill-row-head)').first().locator('input')).toHaveCount(2)
-    await expect(page.locator('.skill-editor .skill-row:not(.skill-row-head)').first().getByRole('button')).toHaveCount(1)
+    await expect(
+      page.locator('.skill-editor .skill-row:not(.skill-row-head)').first().locator('input')
+    ).toHaveCount(2)
+    await expect(
+      page.locator('.skill-editor .skill-row:not(.skill-row-head)').first().getByRole('button')
+    ).toHaveCount(1)
     // the character editor delete icon shrinks while its button box stays 22px
     const characterDeleteBox = await page.locator('.character-editor .neutral-delete').first().boundingBox()
-    const characterDeleteIcon = await page.locator('.character-editor .neutral-delete svg').first().boundingBox()
+    const characterDeleteIcon = await page
+      .locator('.character-editor .neutral-delete svg')
+      .first()
+      .boundingBox()
     expect(Math.round(characterDeleteBox?.width ?? 0)).toBe(22)
     expect(Math.round(characterDeleteIcon?.width ?? 0)).toBe(12)
 

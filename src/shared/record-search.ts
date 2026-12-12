@@ -1,5 +1,5 @@
 import type { SessionRecord } from './types'
-import { applyLogFilters } from './log-filter'
+import { applyLogFilters, filterMediaText } from './log-filter'
 import type { FilterPreset } from './types'
 
 export interface ModuleSearchHit {
@@ -12,16 +12,15 @@ export interface ModuleSearchHit {
   /** 摘要中关键词的起始偏移，供界面高亮 */
   excerptStart: number
   excerptLength: number
-  /** 首次命中落在第几条消息（手动内容的场次恒为 0），供点进详情后定位 */
+  /** 首次命中落在第几条消息（纯文本按非空行），供点进详情后定位 */
   messageIndex: number
 }
 
 export const SEARCH_EXCERPT_PADDING = 28
 
-/** 取一条记录的纯文本正文：手动内容优先，否则把已抓取的消息拼起来。 */
+/** 取一条记录的纯文本正文：已整理正文使用与阅读器一致的筛选，纯文本保留原文。 */
 export function recordPlainText(record: SessionRecord, preset: FilterPreset): string {
-  if (record.manualContent) return record.manualContent
-  if (!record.rawContent) return ''
+  if (!record.rawContent?.messages.length) return filterMediaText(record.manualContent ?? '', preset)
   return applyLogFilters(record.rawContent, preset)
     .map((message) => `${message.header}\n${message.text}`)
     .join('\n\n')
@@ -37,9 +36,12 @@ function messageIndexForOffset(
   preset: FilterPreset,
   offset: number
 ): number {
-  // 手动内容在 recordPlainText 里就是整段文本，只对应一条消息
-  if (record.manualContent) return 0
-  if (!record.rawContent) return 0
+  if (!record.rawContent?.messages.length) {
+    const body = filterMediaText(record.manualContent ?? '', preset)
+    const lines = body.split(/\r\n?|\n/)
+    const onLine = body.slice(0, offset).split(/\r\n?|\n/).length - 1
+    return lines.slice(0, onLine).filter((line) => line.trim()).length
+  }
   const messages = applyLogFilters(record.rawContent, preset)
   let cursor = 0
   for (let index = 0; index < messages.length; index += 1) {

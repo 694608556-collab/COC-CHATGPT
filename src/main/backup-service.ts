@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { ZipArchive } from 'archiver'
 import * as unzipper from 'unzipper'
+import { z } from 'zod'
 import { AppError } from '../shared/errors'
 import { isPathInside, nextAvailableName, sanitizeWindowsName } from '../shared/safe-path'
 import type { AppSnapshot, ArchiveEntry, NoteRecord } from '../shared/types'
@@ -17,6 +18,8 @@ export interface BackupManifestEntry {
 
 export interface BackupPayload {
   schemaVersion: 1 | 2
+  messageContent?: 'normalized-v1'
+  resources?: AppSnapshot['resources']
   exportedAt: string
   modules: AppSnapshot['modules']
   records: AppSnapshot['records']
@@ -51,6 +54,27 @@ interface PendingRestore {
   payload: BackupPayload
   archiveFiles: Map<string, Buffer>
 }
+
+// 旧版仅存可重建缓存，1.1 起校订、删除和模组称呼也属于正文，恢复前检查结构。
+const savedLog = z.object({
+  parserVersion: z.number(),
+  sourceUrl: z.string().optional(),
+  title: z.string().optional(),
+  responseHash: z.string().optional(),
+  messages: z.array(z.object({
+    id: z.string(),
+    order: z.number(),
+    timestamp: z.string().optional(),
+    displayName: z.string(),
+    platformAccount: z.string().optional(),
+    text: z.string(),
+    type: z.string(),
+    isDiceCommand: z.boolean(),
+    isOffTopic: z.boolean(),
+    images: z.array(z.object({ url: z.string(), alt: z.string().optional() })),
+    raw: z.unknown().optional()
+  }))
+})
 
 function timestamp(): string {
   const date = new Date()
@@ -163,7 +187,7 @@ export class BackupService {
     const token = randomUUID()
     this.pending.set(token, prepared)
     const warnings: string[] = []
-    if (payload.records.some((record) => record.rawContent))
+    if (!payload.messageContent && payload.records.some((record) => record.rawContent))
       warnings.push('备份包含可重建缓存；恢复时会忽略缓存正文。')
     if (!archiveFiles.size && payload.archiveEntries.length)
       warnings.push('此备份未包含归档文件，仅恢复数据登记。')
@@ -189,12 +213,11 @@ export class BackupService {
     const currentSafety = this.createSafetyBackup()
     try {
       const snapshot = structuredClone(prepared.payload) as AppSnapshot
-      snapshot.records = snapshot.records.map((record) => ({
-        ...record,
-        rawContent: undefined,
-        fetchedAt: undefined,
-        cacheSourceUrl: undefined
-      }))
+      if (!prepared.payload.messageContent) {
+        snapshot.records = snapshot.records.map((record) => ({
+          ...record, rawContent: undefined, fetchedAt: undefined, cacheSourceUrl: undefined
+        }))
+      }
       snapshot.archiveEntries = this.restoreArchives(prepared.payload, prepared.archiveFiles, targetArchive)
       this.restoreNoteImages(prepared.archiveFiles)
       this.repository.replaceFromBackup(snapshot, {
@@ -256,12 +279,9 @@ export class BackupService {
       schemaVersion: 2,
       exportedAt: new Date().toISOString(),
       modules: snapshot.modules,
-      records: snapshot.records.map((record) => ({
-        ...record,
-        rawContent: undefined,
-        fetchedAt: undefined,
-        cacheSourceUrl: undefined
-      })),
+      messageContent: 'normalized-v1',
+      records: snapshot.records,
+      resources: snapshot.resources,
       characters: snapshot.characters,
       settings: snapshot.settings,
       importMappings: snapshot.importMappings,
@@ -431,5 +451,13 @@ export class BackupService {
       !Array.isArray(payload.characters)
     )
       throw new AppError('BACKUP_INVALID', 'BACKUP', '备份文件结构无效或版本不兼容。')
+    if (payload.messageContent !== undefined) {
+      if (payload.messageContent !== 'normalized-v1' || payload.records.some((r) =>
+        !r || (r.manualContent !== undefined && typeof r.manualContent !== 'string') ||
+        (r.rawContent !== undefined && !savedLog.safeParse(r.rawContent).success) ||
+        (r.fetchedAt !== undefined && typeof r.fetchedAt !== 'string') ||
+        (r.cacheSourceUrl !== undefined && typeof r.cacheSourceUrl !== 'string')
+      )) throw new AppError('BACKUP_BODY_INVALID', 'BACKUP', '备份正文结构无效或版本不兼容，未恢复。')
+    }
   }
 }

@@ -51,6 +51,7 @@ export class SeaLogService {
         const status = classifyProbe({ httpStatus: response.status })
         return this.repository.updateRecord(recordId, {
           status,
+          expectedUpdatedAt: record.updatedAt,
           lastError:
             status === 'invalid' ? '链接不存在或无权访问' : `海豹服务暂时不可用（${response.status}）`
         })
@@ -58,8 +59,8 @@ export class SeaLogService {
       const payload = inflateSeaPayload(await response.json())
       const log = normalizeSeaResponse(payload, record.link)
       const parsedDate = parsePlayDate(log)
-      this.writeCache(recordId, record.link, log)
-      return this.repository.updateRecord(recordId, {
+      const saved = this.repository.updateRecord(recordId, {
+        expectedUpdatedAt: record.updatedAt,
         status: 'valid',
         rawContent: log,
         fetchedAt: new Date().toISOString(),
@@ -68,10 +69,17 @@ export class SeaLogService {
         playDate: record.dateSource === 'manual' ? record.playDate : parsedDate,
         dateSource: record.dateSource === 'manual' ? 'manual' : parsedDate ? 'parsed' : 'none'
       })
+      // SQLite 为权威版本。仅在校验和写入成功后更新可重建缓存。
+      try {
+        this.writeCache(recordId, record.link, saved.rawContent)
+      } catch {
+        // 归档和阅读均可从已提交记录恢复，缓存失败不能将成功的联网结果改为失败。
+      }
+      return saved
     } catch (error) {
-      if (error instanceof AppError && error.code === 'SEA_REDIRECT_REJECTED') throw error
+      if (error instanceof AppError) throw error
       const reason = error instanceof Error && error.name === 'AbortError' ? '连接超时' : '网络连接失败'
-      return this.repository.updateRecord(recordId, { status: 'fetch_failed', lastError: reason })
+      return this.repository.updateRecord(recordId, { expectedUpdatedAt: record.updatedAt, status: 'fetch_failed', lastError: reason })
     } finally {
       clearTimeout(timer)
     }
@@ -80,6 +88,7 @@ export class SeaLogService {
   readValidCache(recordId: string): SessionRecord['rawContent'] | undefined {
     const record = this.repository.findRecord(recordId)
     if (!record.link || record.cacheSourceUrl !== record.link) return undefined
+    if (record.rawContent) return record.rawContent
     const file = path.join(this.cacheRoot, 'records', recordId, 'raw.json')
     if (!fs.existsSync(file)) return record.rawContent
     try {

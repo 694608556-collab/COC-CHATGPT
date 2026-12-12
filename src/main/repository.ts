@@ -1,3 +1,6 @@
+import {
+  applyLogAction, hasLogEdits, prepareManual, reconcileLog, type LogAction, type ManualFormat
+} from '../shared/logbook'
 import { editBodyText } from '../shared/body-text-edit'
 import { randomUUID } from 'node:crypto'
 import type { StatementSync } from 'node:sqlite'
@@ -17,6 +20,7 @@ import type {
   SettingsPatch
 } from '../shared/types'
 import { DEFAULT_FILTER_PRESET, UNASSIGNED_GROUP } from '../shared/types'
+import { readingPreset } from '../shared/reading-preset'
 import { AppError } from '../shared/errors'
 import { parseDateFromText, parseSeaLogUrl } from '../shared/sea-log'
 import { calculateDerived, convertCharacterEdition, createEmptyCharacter } from '../shared/coc-rules'
@@ -26,6 +30,24 @@ import type { AppDatabase } from './database'
 
 function now(): string {
   return new Date().toISOString()
+}
+
+function nextRecordVersion(previous: string): string {
+  const last = Date.parse(previous)
+  return new Date(Number.isFinite(last) ? Math.max(Date.now(), last + 1) : Date.now()).toISOString()
+}
+
+function recordConflict(): AppError {
+  return new AppError('MESSAGE_CONFLICT', 'DATA', '数据已变化，请取消后重新打开正文。')
+}
+
+function prepareLog<T>(derive: () => T): T {
+  try {
+    return derive()
+  } catch (error) {
+    throw new AppError('LOG_CHANGE_REJECTED', 'DATA',
+      error instanceof Error ? error.message : '无法完成正文整理，已保留原始记录。')
+  }
 }
 
 function today(): string {
@@ -141,7 +163,7 @@ function rowToRecord(row: Record<string, unknown>): SessionRecord {
     dateSource: row.date_source as SessionRecord['dateSource'],
     fetchedAt: row.fetched_at ? String(row.fetched_at) : undefined,
     rawContent: parseJson(row.raw_json, undefined),
-    manualContent: row.manual_content ? String(row.manual_content) : undefined,
+    manualContent: row.manual_content == null ? undefined : String(row.manual_content),
     cacheSourceUrl: row.cache_source_url ? String(row.cache_source_url) : undefined,
     lastError: row.last_error ? String(row.last_error) : undefined,
     order: Number(row.sort_order),
@@ -154,7 +176,7 @@ function defaultSettings(archiveDirectory: string): AppSettings {
   return {
     theme: 'light',
     archiveDirectory,
-    filterPreset: { ...DEFAULT_FILTER_PRESET },
+    filterPreset: { ...DEFAULT_FILTER_PRESET, hideEmpty: true, hideStickers: false },
     autoBackup: { enabled: true, interval: 'idle', retention: 10 }
   }
 }
@@ -300,6 +322,7 @@ export class AppRepository {
       | { data_json?: string }
       | undefined
     const settings = parseJson(row?.data_json, defaultSettings(this.fallbackArchiveDirectory))
+    settings.filterPreset = readingPreset({ ...DEFAULT_FILTER_PRESET, hideEmpty: true, ...settings.filterPreset })
     /**
      * 0.7.0 用 hiddenResourceModules 存「已移除的分组」，0.7.1 改名为
      * hiddenResourceGroups（因为未归属分组没有模组 id，也要能记进来）。
@@ -335,7 +358,7 @@ export class AppRepository {
     const next: AppSettings = {
       ...current,
       ...patch,
-      filterPreset: { ...current.filterPreset, ...patch.filterPreset },
+      filterPreset: readingPreset(current.filterPreset, patch.filterPreset),
       autoBackup: { ...current.autoBackup, ...patch.autoBackup }
     }
     this.connection
@@ -487,6 +510,7 @@ export class AppRepository {
     name?: string
     link?: string
     manualContent?: string
+    manualFormat?: ManualFormat
     playDate?: string
     sequenceNo?: number
     status?: SessionRecord['status']
@@ -535,7 +559,7 @@ export class AppRepository {
             .get(input.moduleId) as { next: number }
         ).next
       )
-      const manualContent = input.manualContent?.trim() || undefined
+      const manualContent = input.manualContent?.trim() ? input.manualContent : undefined
       const link = input.link?.trim() || undefined
       if (link) parseSeaLogUrl(link)
       const sourceType = manualContent ? 'manual' : 'online'
@@ -567,6 +591,11 @@ export class AppRepository {
           timestamp,
           timestamp
         )
+      const record = this.getRecord(id)
+      if (!manualContent) return record
+      const prepared = this.prepareManualRecord(record, input.manualFormat)
+      if (!prepared.rawContent) return record
+      this.connection.prepare('UPDATE records SET raw_json=? WHERE id=?').run(JSON.stringify(prepared.rawContent), id)
       return this.getRecord(id)
     })
   }
@@ -587,7 +616,7 @@ export class AppRepository {
    * @param id 场次ID。
    * @param messageId 消息稳定ID。
    * @param text 完整新正文。
-   * @param speaker 新说话者。
+   * @param speaker 新团内称呼。
    * @param expectedUpdatedAt 打开编辑草稿时的版本，过期时拒绝写入。
    * @returns 提交后的完整场次。
    */
@@ -621,6 +650,57 @@ export class AppRepository {
     })
   }
 
+  /** 只有携带本地整理信息的场次才需要为新增记录提供模组称呼。 */
+  private aliasSources(moduleId: string): SessionRecord[] {
+    return this.connection
+      .prepare("SELECT * FROM records WHERE module_id=? AND instr(raw_json, '__logbook110')>0 ORDER BY sort_order")
+      .all(moduleId)
+      .map((row) => rowToRecord(row as Record<string, unknown>))
+  }
+
+  private prepareManualRecord(record: SessionRecord, format?: ManualFormat): SessionRecord {
+    const prepared = prepareLog(() => prepareManual(record, format))
+    if (!prepared.rawContent) return prepared
+    return prepareLog(() => reconcileLog(prepared, undefined, this.aliasSources(record.moduleId)))
+  }
+
+  /** 仅在完整的同模组版本集上执行用户确认的命令。单条和跨场操作走同一事务。 */
+  organize(
+    moduleId: string,
+    recordId: string | undefined,
+    action: LogAction,
+    versions: Array<Pick<SessionRecord, 'id' | 'updatedAt'>>
+  ): SessionRecord[] {
+    return this.database.transaction(() => {
+      this.getModule(moduleId)
+      const records = this.connection.prepare('SELECT * FROM records WHERE module_id=? ORDER BY sort_order')
+        .all(moduleId).map((row) => rowToRecord(row as Record<string, unknown>))
+      const expected = new Map(versions.map((row) => [row.id, row.updatedAt]))
+      if (expected.size !== versions.length || records.length !== expected.size ||
+          records.some((row) => row.updatedAt !== expected.get(row.id)) ||
+          (recordId ? !expected.has(recordId) :
+            action.kind !== 'parse' && !(action.kind === 'rename' && action.scope === 'module')) ||
+          (action.kind === 'parse' && action.ids.some((id) => !expected.has(id)))) throw recordConflict()
+      const next = prepareLog(() => applyLogAction(records, recordId ?? '', action))
+      const changed: SessionRecord[] = []
+      const update = this.connection.prepare(
+        'UPDATE records SET raw_json=?,manual_content=?,updated_at=? WHERE id=? AND module_id=? AND updated_at=?'
+      )
+      if (next.length !== records.length) throw recordConflict()
+      for (const [index, record] of next.entries()) {
+        const previous = records[index]!
+        if (record === previous) continue
+        if (previous.id !== record.id || record.moduleId !== moduleId) throw recordConflict()
+        const version = nextRecordVersion(previous.updatedAt)
+        const result = update.run(record.rawContent ? JSON.stringify(record.rawContent) : null,
+          record.manualContent ?? null, version, record.id, moduleId, previous.updatedAt)
+        if (result.changes !== 1) throw recordConflict()
+        changed.push(this.getRecord(record.id))
+      }
+      return changed
+    })
+  }
+
   updateRecord(
     id: string,
     patch: Partial<
@@ -637,17 +717,36 @@ export class AppRepository {
         | 'lastError'
         | 'cacheSourceUrl'
       >
-    >
+    > & { manualFormat?: ManualFormat; expectedUpdatedAt?: string }
   ): SessionRecord {
     const current = this.getRecord(id)
+    if (patch.expectedUpdatedAt !== undefined && patch.expectedUpdatedAt !== current.updatedAt)
+      throw recordConflict()
     const link = patch.link === undefined ? current.link : patch.link?.trim() || undefined
     if (link) parseSeaLogUrl(link)
     const linkChanged = patch.link !== undefined && link !== current.link
     const manualContent =
-      patch.manualContent === undefined ? current.manualContent : patch.manualContent?.trim() || undefined
+      patch.manualContent === undefined ? current.manualContent : patch.manualContent?.trim() ? patch.manualContent : undefined
     const sourceType = manualContent ? 'manual' : current.sourceType
     const status = manualContent ? 'manual' : linkChanged ? 'pending' : (patch.status ?? current.status)
-    const rawContent = patch.rawContent === undefined ? current.rawContent : patch.rawContent
+    const changedBody = manualContent !== current.manualContent
+    if ((linkChanged || changedBody || patch.manualFormat !== undefined) && hasLogEdits(current)) {
+      throw new AppError('LOG_HAS_EDITS', 'DATA', '本场有本地整理记录。请先备份，再到正文整理中恢复原始正文后更换来源。')
+    }
+    let rawContent = current.rawContent
+    if (manualContent && (changedBody || patch.manualFormat !== undefined)) {
+      rawContent = this.prepareManualRecord(
+        { ...current, rawContent: undefined, manualContent, sourceType: 'manual' },
+        patch.manualFormat
+      ).rawContent
+    } else if (changedBody) rawContent = undefined
+    else if (patch.rawContent) {
+      rawContent = prepareLog(() => reconcileLog(
+        { ...current, rawContent: patch.rawContent, link, cacheSourceUrl: patch.cacheSourceUrl },
+        current.cacheSourceUrl && current.cacheSourceUrl !== link ? undefined : current,
+        this.aliasSources(current.moduleId)
+      )).rawContent
+    }
     const name = patch.name?.trim() || current.name
     // 0.6.6：改名时编号跟着名称里的“第 N 场”走。导入表格按“场次名”重排编号后，
     // 若只改名称不改编号，两者就会分家，界面随即误判“编号缺失”。名称里没有编号、
@@ -687,7 +786,7 @@ export class AppRepository {
           : patch.lastError === undefined
             ? (current.lastError ?? null)
             : (patch.lastError ?? null),
-        now(),
+        nextRecordVersion(current.updatedAt),
         id
       )
     return this.getRecord(id)
@@ -701,11 +800,18 @@ export class AppRepository {
   resetRecordProbeState(id: string): SessionRecord {
     const current = this.getRecord(id)
     if (current.sourceType === 'manual' || current.manualContent) return current
+    if (hasLogEdits(current)) {
+      // 重新导入时重置链接状态，保留本地校订，待获取新正文后逐条核对。
+      this.connection.prepare(
+        "UPDATE records SET status='pending', previous_status=NULL, fetched_at=NULL, last_error=NULL, updated_at=? WHERE id=?"
+      ).run(nextRecordVersion(current.updatedAt), id)
+      return this.getRecord(id)
+    }
     this.connection
       .prepare(
         `UPDATE records SET status='pending', previous_status=NULL, raw_json=NULL, fetched_at=NULL, cache_source_url=NULL, last_error=NULL, updated_at=? WHERE id=?`
       )
-      .run(now(), id)
+      .run(nextRecordVersion(current.updatedAt), id)
     return this.getRecord(id)
   }
 
@@ -1200,10 +1306,10 @@ export class AppRepository {
             record.previousStatus ?? null,
             record.playDate ?? null,
             record.dateSource,
-            null,
-            null,
+            record.fetchedAt ?? null,
+            record.rawContent ? JSON.stringify(record.rawContent) : null,
             record.manualContent ?? null,
-            null,
+            record.cacheSourceUrl ?? null,
             record.lastError ?? null,
             record.order,
             record.createdAt,

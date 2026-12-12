@@ -1,8 +1,10 @@
 import { DISPLAY_SIZES, useDisplaySize } from './useDisplaySize'
 import type { Coc7ImportPreview } from '../../shared/coc7-import'
 
+import { SelectField } from '../../shared/SelectField'
+import { MEDIA_LABEL, SYSTEM_HINT, readingPreset } from '../../shared/reading-preset'
 import { CharacterEditor } from './components/CharacterEditor'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { BatchCheckDialog } from './components/BatchCheckDialog'
 import { ConfirmDialog, type ConfirmOptions } from './components/ConfirmDialog'
 import { RecordImportDialog } from './components/RecordImportDialog'
@@ -21,7 +23,9 @@ import {
 } from './components/Icons'
 import { mergeImportedParticipants, type TableImportRow } from '../../shared/table-import'
 import { sessionNameFor, sessionNumberFromName } from '../../shared/session-number'
-import { applyLogFilters } from '../../shared/log-filter'
+import { applyLogFilters, groupMessages, plainMessages, sourceMessageForEdit } from '../../shared/log-filter'
+import { hasLogEdits, type LogAction, type ManualFormat } from '../../shared/logbook'
+import { EditOptions, LogbookTools, ManualPreview, ReadingOptions } from '../../shared/LogbookTools'
 import {
   countMatches,
   searchModuleRecords,
@@ -84,6 +88,8 @@ interface RecordDraft {
   link: string
   playDate: string
   manualContent: string
+  manualFormat?: ManualFormat
+  expectedUpdatedAt?: string
   sequenceNo?: number
 }
 
@@ -184,11 +190,11 @@ function BackupChoiceDialog({
       <div className="backup-choice">
         <button className="backup-option" onClick={() => onSelect(false)}>
           <strong>仅保存应用数据</strong>
-          <span>生成 JSON，包含模组、场次、角色卡、设置与手动记录正文；不包含归档文件。</span>
+          <span>生成 JSON，包含模组、场次、已保存正文及整理记录、角色卡和设置。归档文件另存。</span>
         </button>
         <button className="backup-option" onClick={() => onSelect(true)}>
           <strong>保存应用数据及归档文件</strong>
-          <span>生成 ZIP，仅包含应用已登记的归档文件；不会收集您自行放入的其他文件。</span>
+          <span>生成 ZIP，包含应用数据、完整正文及整理记录，并打包已登记的归档文件。</span>
         </button>
       </div>
       <footer className="modal-actions">
@@ -222,7 +228,7 @@ function RestorePreviewDialog({
           <span>归档文件 {preview.archiveFiles}</span>
         </div>
         <p className="muted">
-          恢复会先为当前数据创建安全副本。在线日志缓存不会随备份恢复，之后可按需重新检测。
+          恢复前会为当前数据创建安全副本。1.1.0 起生成的备份包含已保存正文和整理记录。
         </p>
         {preview.warnings.map((warning) => (
           <p className="warning-text" key={warning}>
@@ -592,20 +598,13 @@ function RecordEditor({
   return (
     <Modal title={draft.id ? '编辑场次' : '新增场次'} onClose={onCancel}>
       <div className="form-grid">
-        <label>
-          所属模组
-          <select
-            value={draft.moduleId}
-            disabled={Boolean(draft.id)}
-            onChange={(event) => onChange({ ...draft, moduleId: event.target.value })}
-          >
-            {modules.map((module) => (
-              <option value={module.id} key={module.id}>
-                {module.name}
-              </option>
-            ))}
-          </select>
-        </label>
+        <SelectField
+          label="所属模组"
+          value={draft.moduleId}
+          disabled={Boolean(draft.id)}
+          options={modules.map((module) => ({ value: module.id, label: module.name }))}
+          onChange={(moduleId) => onChange({ ...draft, moduleId })}
+        />
         <label>
           场次名称
           <input
@@ -640,6 +639,10 @@ function RecordEditor({
             placeholder="没有链接时可直接粘贴正文；手动内容不会被在线内容覆盖。"
           />
         </label>
+        {draft.manualContent.trim() && (
+          <ManualPreview text={draft.manualContent} format={draft.manualFormat ?? 'auto'}
+            onFormat={(manualFormat) => onChange({ ...draft, manualFormat })} />
+        )}
       </div>
       <footer className="modal-actions">
         <button className="secondary" onClick={onCancel}>
@@ -765,11 +768,14 @@ function statusLabel(status: SessionRecord['status']): string {
 
 const filterLabels: Array<[keyof FilterPreset, string]> = [
   ['hideDiceCommands', '骰子指令过滤'],
-  ['hideImages', '表情图片过滤'],
+  ['hideImages', MEDIA_LABEL],
   ['hideOffTopic', '场外发言过滤'],
   ['hideTime', '时间显示过滤'],
   ['hidePlatformAccount', '平台账号隐藏'],
   ['hideYearMonthDay', '年月日不展示'],
+  ['hideEmpty', '隐藏空白消息'],
+  ['hideSystem', '隐藏系统消息'],
+  ['mergeConsecutive', '合并连续发言']
 ]
 
 function FilterEditor({
@@ -790,15 +796,16 @@ function FilterEditor({
             type="button"
             className={draft[key] ? 'filter-option active' : 'filter-option'}
             key={key}
-            onClick={() => setDraft({ ...draft, [key]: !draft[key] })}
+            onClick={() => setDraft(readingPreset(draft, { [key]: !draft[key] }))}
           >
             <span>{label}</span>
             <small>{draft[key] ? '已开启' : '未开启'}</small>
           </button>
         ))}
       </div>
+      <small className="lb-reading-hint">{SYSTEM_HINT}</small>
       <footer className="modal-actions">
-        <button className="secondary" onClick={() => setDraft({ ...DEFAULT_FILTER_PRESET })}>
+        <button className="secondary" onClick={() => setDraft({ ...DEFAULT_FILTER_PRESET, hideEmpty: true, hideStickers: false, hideSystem: false, mergeConsecutive: false })}>
           恢复默认
         </button>
         <button className="secondary" onClick={onClose}>
@@ -817,6 +824,8 @@ function RecordDetail({
   preset,
   initialQuery = '',
   initialMessageIndex,
+  toolsOpen,
+  onOrganize,
   onSave,
   onClose
 }: {
@@ -826,26 +835,44 @@ function RecordDetail({
   initialQuery?: string
   /** 从模组搜索点进来时，首次命中所在的消息序号 */
   initialMessageIndex?: number
-  onSave(messageId: string, text: string, speaker: string, expectedUpdatedAt: string): Promise<void>
+  toolsOpen: boolean
+  onOrganize(): void
+  onSave(action: LogAction, expectedUpdatedAt: string): Promise<void>
   onClose(): void
 }): React.JSX.Element {
-  const [draft, setDraft] = useState<{ id: string; text: string; speaker: string; version: string }>()
+  const [draft, setDraft] = useState<{
+    id: string
+    text: string
+    speaker: string
+    version: string
+    scope: 'one' | 'module' | 'session'
+  }>()
+  const [deletePending, setDeletePending] = useState(false)
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState('')
-  /** @param id 稳定消息ID。@param text 手动段落原文。@returns 无返回值，创建完整未过滤草稿。 */
-  function beginEdit(id: string, text: string): void {
+  /** @param id 稳定消息ID。@returns 无返回值，创建完整未过滤草稿。 */
+  function beginEdit(id: string): void {
     if (saving) return
-    const original = record.rawContent?.messages.find((message) => message.id === id)
-    setDraft({ id, text: original?.text ?? text, speaker: original?.displayName ?? '', version: record.updatedAt })
+    const original = sourceMessageForEdit(record, id)
+    if (!original) return
+    setDraft({
+      id, text: original.text,
+      speaker: original.displayName === '未知发言者' ? '未署名' : original.displayName,
+      version: record.updatedAt, scope: 'one'
+    })
     setSaveError('')
   }
   /** @returns 提交结束后resolve，失败保留草稿和错误提示。 */
-  async function saveMessage(): Promise<void> {
+  async function saveMessage(remove = false): Promise<void> {
     if (!draft || saving) return
     setSaving(true)
     setSaveError('')
     try {
-      await onSave(draft.id, draft.text, draft.speaker, draft.version)
+      await onSave(remove
+        ? { kind: 'delete', id: draft.id }
+        : { kind: 'edit', id: draft.id, text: draft.text, name: draft.speaker, scope: draft.scope },
+        draft.version)
+      setActiveMessage(undefined)
       setDraft(undefined)
     } catch (error) {
       setSaveError(error instanceof Error ? error.message : '保存失败，请重试。')
@@ -855,12 +882,39 @@ function RecordDetail({
   // 点击某条结果后，把对应那条消息滚到可视区；从模组搜索进来时直接用带过来的那条
   const [activeMessage, setActiveMessage] = useState<number | undefined>(initialMessageIndex)
   const previewRef = useRef<HTMLDivElement>(null)
-  const messages = record.rawContent ? applyLogFilters(record.rawContent, preset) :
-    (record.manualContent ?? '').split(/\r\n?|\n/).map((text, index) => ({
-      id: 'manual-' + index, header: '', text, images: []
-    })).filter((message) => message.text.trim().length > 0)
+  const messages = useMemo(() => record.rawContent ? applyLogFilters(record.rawContent, preset) :
+    plainMessages(record.manualContent ?? '', preset), [record, preset])
+  // 保存独立的索引和编辑目标，合并仅改变视觉分组。
+  const merged = useMemo(
+    () => new Set(groupMessages(messages, preset).flatMap((group) => group.slice(1))),
+    [messages, preset]
+  )
+  const position = useRef<{ id: string; index: number; offset: number } | undefined>(undefined)
+  function openTools(): void {
+    const container = previewRef.current
+    if (container) {
+      const start = container.getBoundingClientRect().top
+      const visible = Array.from(container.querySelectorAll<HTMLElement>('[data-message-index]'))
+        .find((node) => node.getBoundingClientRect().bottom > start)
+      if (visible) position.current = {
+        id: visible.dataset.messageId!, index: Number(visible.dataset.messageIndex),
+        offset: visible.getBoundingClientRect().top - start
+      }
+    }
+    onOrganize()
+  }
+  useLayoutEffect(() => {
+    const container = previewRef.current
+    const anchor = position.current
+    if (toolsOpen || !anchor || !container) return
+    position.current = undefined
+    const nodes = Array.from(container.querySelectorAll<HTMLElement>('[data-message-index]'))
+    const target = nodes.find((node) => node.dataset.messageId === anchor.id) ??
+      nodes[Math.min(nodes.length - 1, anchor.index)]
+    if (target) container.scrollTop += target.getBoundingClientRect().top - container.getBoundingClientRect().top - anchor.offset
+  }, [toolsOpen])
   const matches = countMatches(
-    record.manualContent || messages.map((message) => `${message.header}\n${message.text}`).join('\n\n'),
+    messages.map((message) => `${message.header}\n${message.text}`).join('\n\n'),
     query
   )
   // 结果列表与模组搜索保持一致：关键词高亮 + 前后一小段原文摘要
@@ -908,6 +962,7 @@ function RecordDetail({
           {record.dateSource === 'manual' ? '手动' : record.dateSource === 'parsed' ? '自动解析' : '未取得'}）
         </span>
         {record.fetchedAt && <span>最近抓取：{new Date(record.fetchedAt).toLocaleString()}</span>}
+        <button className="text-button organize-button" onClick={openTools}>正文整理</button>
       </div>
       <div className="detail-search">
         <input
@@ -960,13 +1015,16 @@ function RecordDetail({
             <article
               key={message.id}
               data-message-index={messageIndex}
+              data-message-id={message.id}
+              data-continued={merged.has(message) || undefined}
               tabIndex={0}
               aria-label="双击编辑正文"
-              onDoubleClick={() => beginEdit(message.id, message.text)}
-              onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); beginEdit(message.id, message.text) } }}
+              onDoubleClick={() => beginEdit(message.id)}
+              onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); beginEdit(message.id) } }}
               className={messageIndex === activeMessage ? 'message-active' : undefined}
             >
-              <strong>{highlight(message.header)}</strong>
+              {(!merged.has(message) || (query && countMatches(message.header, query) > 0)) &&
+                <strong>{highlight(message.header)}</strong>}
               <p>{highlight(message.text)}</p>
               {message.images.map((image) => (
                 <span className="image-reference" key={image.url}>
@@ -976,23 +1034,44 @@ function RecordDetail({
             </article>
           ))
         ) : (
-          <div className="module-empty">尚无可预览正文，请先检测链接。</div>
+          <div className="module-empty">
+            {record.rawContent || record.manualContent
+              ? '当前没有可见消息，请检查正文整理中的阅读设置或已删除的消息。'
+              : '尚无可预览正文，请先检测链接。'}
+          </div>
         )}
       </div>
     </Modal>
     {draft && <Modal title="编辑正文" onClose={() => { if (!saving) setDraft(undefined) }}>
       <div className="message-editor-fields">
-        <label>说话者<input value={draft.speaker} disabled={saving}
+        <label>团内称呼<input value={draft.speaker} disabled={saving}
           onChange={(event) => setDraft({ ...draft, speaker: event.target.value })} /></label>
+        <EditOptions record={record} messageId={draft.id} scope={draft.scope}
+          onScope={(scope) => { if (!saving) setDraft({ ...draft, scope }) }} />
         <label>正文内容<textarea autoFocus value={draft.text} disabled={saving}
           onChange={(event) => setDraft({ ...draft, text: event.target.value })} /></label>
         {saveError && <p className="error-text" role="alert">{saveError}</p>}
       </div>
       <footer className="modal-actions">
+        <button className="text-button delete-line" disabled={saving} onClick={() => setDeletePending(true)}>
+          删除此条
+        </button>
         <button className="secondary" disabled={saving} onClick={() => setDraft(undefined)}>取消</button>
         <button className="primary" disabled={saving} onClick={() => void saveMessage()}>{saving ? '保存中…' : '保存正文'}</button>
       </footer>
     </Modal>}
+    {draft && deletePending && (
+      <ConfirmDialog
+        options={{
+          title: '删除此条消息？',
+          text: '仅移除此条发言。可在正文整理的“已删除的消息”中恢复。',
+          confirmLabel: '确认删除',
+          danger: true,
+          onConfirm: () => saveMessage(true)
+        }}
+        onClose={() => setDeletePending(false)}
+      />
+    )}
     </>
   )
 }
@@ -1028,6 +1107,7 @@ export default function App(): React.JSX.Element {
   const [sequencePicker, setSequencePicker] = useState<SequencePickerState>()
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [filterOpen, setFilterOpen] = useState(false)
+  const [tools, setTools] = useState<{ moduleId: string; recordId?: string }>()
   const [tableImportOpen, setTableImportOpen] = useState(false)
   const [batchCheckOpen, setBatchCheckOpen] = useState(false)
   const [detailRecordId, setDetailRecordId] = useState<string>()
@@ -1331,6 +1411,28 @@ export default function App(): React.JSX.Element {
     setModuleDraft(undefined)
   }
 
+  const saveReading = async (filterPreset: Partial<FilterPreset>): Promise<void> => {
+    const settings = await window.coc.settings.update({ filterPreset })
+    setSnapshot((current) => ({ ...current, settings }))
+  }
+
+  const organize = async (
+    moduleId: string,
+    recordId: string | undefined,
+    action: LogAction,
+    draftVersion?: string
+  ): Promise<void> => {
+    const versions = snapshot.records.filter((item) => item.moduleId === moduleId)
+      .map(({ id, updatedAt }) => ({ id, updatedAt: id === recordId && draftVersion ? draftVersion : updatedAt }))
+    const changed = await window.coc.records.organize(moduleId, recordId, action, versions)
+    const byId = new Map(changed.map((item) => [item.id, item]))
+    setSnapshot((current) => ({
+      ...current,
+      records: current.records.map((item) => byId.get(item.id) ?? item)
+    }))
+    setMessage(action.kind === 'syncManualRoles' ? '手动场次的团员身份已同步。' : action.kind === 'delete' ? '消息已删除，可在正文整理中恢复。' : '正文修改已保存。')
+  }
+
   const saveRecord = async (): Promise<void> => {
     if (!recordDraft) return
     if (recordDraft.link) {
@@ -1351,23 +1453,25 @@ export default function App(): React.JSX.Element {
       name: recordDraft.name || undefined,
       link: recordDraft.link || undefined,
       manualContent: recordDraft.manualContent || undefined,
+      manualFormat: recordDraft.manualContent ? recordDraft.manualFormat : undefined,
       playDate: recordDraft.playDate || undefined
     }
-    await run(
-      () =>
-        recordDraft.id
-          ? window.coc.records.update(recordDraft.id, {
-              ...input,
-              dateSource: recordDraft.playDate ? 'manual' : 'none'
-            })
-          : window.coc.records.create({
-              moduleId: recordDraft.moduleId,
-              ...(recordDraft.sequenceNo !== undefined ? { sequenceNo: recordDraft.sequenceNo } : {}),
-              ...input
-            }),
-      '场次已保存'
-    )
-    setRecordDraft(undefined)
+    await run(async () => {
+      if (recordDraft.id) {
+        await window.coc.records.update(recordDraft.id, {
+          ...input,
+          expectedUpdatedAt: recordDraft.expectedUpdatedAt,
+          dateSource: recordDraft.playDate ? 'manual' : 'none'
+        })
+      } else {
+        await window.coc.records.create({
+          moduleId: recordDraft.moduleId,
+          ...(recordDraft.sequenceNo !== undefined ? { sequenceNo: recordDraft.sequenceNo } : {}),
+          ...input
+        })
+      }
+      setRecordDraft(undefined)
+    }, '场次已保存')
   }
 
   const openRecordEditor = (module: ModuleRecord, sequenceNo?: number): void => {
@@ -1470,9 +1574,15 @@ export default function App(): React.JSX.Element {
         : row.link ? await window.coc.records.findDuplicate(module.id, row.link) : undefined
       touchedModuleIds.add(module.id)
       if (duplicate) {
+        // 导入不能覆盖已修改、删除或重新署名的场次。
+        if (row.manualContent && row.manualContent !== duplicate.manualContent && hasLogEdits(duplicate)) {
+          skipped += 1
+          continue
+        }
         // 导出表再导入：用表内信息覆盖更新已存在场次。
         // 在线场次仍重置检测；手动场次由仓库保留正文及 manual 状态，不触发网络抓取。
         await window.coc.records.update(duplicate.id, {
+          expectedUpdatedAt: duplicate.updatedAt,
           name: row.sessionName,
           ...(row.manualContent ? { manualContent: row.manualContent } : {}),
           ...(row.playDate ? { playDate: row.playDate, dateSource: 'manual' as const } : {})
@@ -1773,6 +1883,12 @@ export default function App(): React.JSX.Element {
 
                               <button
                                 className="text-button"
+                                onClick={() => setTools({ moduleId: module.id })}
+                              >
+                                团员名册
+                              </button>
+                              <button
+                                className="text-button"
                                 onClick={() => requestAddRecord(module)}
                               >
                                 + 添加场次
@@ -2051,6 +2167,7 @@ export default function App(): React.JSX.Element {
                                               onClick={() =>
                                                 setRecordDraft({
                                                   id: record.id,
+                                                  expectedUpdatedAt: record.updatedAt,
                                                   moduleId: record.moduleId,
                                                   name: record.name,
                                                   link: record.link || '',
@@ -2253,6 +2370,14 @@ export default function App(): React.JSX.Element {
                   {displaySize.error && <p role="alert">{displaySize.error}</p>}
                 </section>
                 <section className="settings-card">
+                  <h2>阅读设置</h2>
+                  <ReadingOptions preset={snapshot.settings.filterPreset}
+                    onPreset={(patch) => saveReading(patch).catch((error: unknown) => {
+                      setMessage(error instanceof Error ? error.message : '保存阅读设置失败')
+                    })} />
+                  <button className="secondary" onClick={() => setFilterOpen(true)}>全部选项预设</button>
+                </section>
+                <section className="settings-card">
                   <h2>下载归档位置</h2>
                   <p className="path-text">{snapshot.settings.archiveDirectory}</p>
                   {archiveStatus && !archiveStatus.ok && (
@@ -2390,11 +2515,9 @@ export default function App(): React.JSX.Element {
               preset={snapshot.settings.filterPreset}
               initialQuery={detailQuery}
               initialMessageIndex={detailMessageIndex}
-              onSave={async (messageId, text, speaker, version) => {
-                const saved = await window.coc.records.editMessage(record.id, messageId, text, speaker, version)
-                setSnapshot((current) => ({ ...current, records: current.records.map((row) => row.id === saved.id ? saved : row) }))
-                setMessage('正文修改已保存。')
-              }}
+              toolsOpen={Boolean(tools)}
+              onOrganize={() => setTools({ moduleId: record.moduleId, recordId: record.id })}
+              onSave={(action, version) => organize(record.moduleId, record.id, action, version)}
               onClose={() => {
                 setDetailRecordId(undefined)
                 setDetailQuery('')
@@ -2403,6 +2526,22 @@ export default function App(): React.JSX.Element {
             />
           ) : null
         })()}
+      {tools && (() => {
+        const module = snapshot.modules.find((item) => item.id === tools.moduleId)
+        return module && (
+          <LogbookTools
+            module={module}
+            recordId={tools.recordId}
+            records={snapshot.records.filter((item) => item.moduleId === module.id)}
+            candidates={snapshot.characters.filter((item) => item.moduleIds.includes(module.id) || item.moduleId === module.id)
+              .map((item) => item.basic.name).filter(Boolean)}
+            preset={snapshot.settings.filterPreset}
+            onPreset={saveReading}
+            onAction={(action) => organize(module.id, tools.recordId, action)}
+            onClose={() => setTools(undefined)}
+          />
+        )
+      })()}
       {exportAction && (
         <ExportDialog
           action={exportAction}
@@ -2463,7 +2602,7 @@ export default function App(): React.JSX.Element {
                 await window.coc.backup.restore(restorePreview.token, options)
                 await refresh()
                 setRestorePreview(undefined)
-                setMessage('备份已恢复；在线日志缓存可按需重新检测。')
+                setMessage('备份已恢复。')
               } catch (error) {
                 setMessage(error instanceof Error ? error.message : '恢复失败')
               }

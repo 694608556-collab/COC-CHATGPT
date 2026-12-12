@@ -46,20 +46,51 @@ const moduleInput = z.object({
 })
 const modulePatch = moduleInput.partial().extend({ collapsed: z.boolean().optional() })
 const recordStatus = z.enum(['pending', 'valid', 'fetch_failed', 'manual'])
+const manualFormat = z.enum(['auto', 'qq', 'organized', 'plain'])
+const logAction = z.discriminatedUnion('kind', [
+  z.object({
+    kind: z.literal('syncManualRoles'),
+    keys: z.array(z.string().min(1)).min(1),
+    overwrite: z.boolean(),
+    remember: z.boolean().optional(),
+    includeUnparsed: z.boolean().optional()
+  }).strict(),
+  z.object({
+    kind: z.literal('rename'),
+    key: z.string().min(1),
+    name: z.string(),
+    role: z.string(),
+    scope: z.enum(['module', 'session'])
+  }).strict(),
+  z.object({
+    kind: z.literal('edit'),
+    id: z.string().min(1),
+    text: z.string(),
+    name: z.string(),
+    scope: z.enum(['one', 'session', 'module'])
+  }).strict(),
+  z.object({ kind: z.literal('delete'), id: z.string().min(1) }).strict(),
+  z.object({ kind: z.literal('undelete'), id: z.string().min(1) }).strict(),
+  z.object({ kind: z.literal('restore') }).strict(),
+  z.object({ kind: z.literal('parse'), format: manualFormat, ids: z.array(id).min(1) }).strict()
+])
 const recordInput = z.object({
   moduleId: id,
   name: optionalText,
   link: optionalText,
-  manualContent: z.string().max(20_000_000).optional(),
+  manualContent: z.string().optional(),
+  manualFormat: manualFormat.optional(),
   playDate: z.string().max(20).optional(),
   sequenceNo: z.number().int().min(1).max(9999).optional(),
   status: recordStatus.optional(),
   fetchedAt: z.string().max(40).optional()
 })
 const recordPatch = z.object({
+  expectedUpdatedAt: z.string().optional(),
   name: optionalText,
   link: optionalText,
-  manualContent: z.string().max(20_000_000).optional(),
+  manualContent: z.string().optional(),
+  manualFormat: manualFormat.optional(),
   playDate: z.string().max(20).optional(),
   dateSource: z.enum(['parsed', 'manual', 'none']).optional(),
   status: recordStatus.optional(),
@@ -70,6 +101,10 @@ const settingsPatch = z.object({
   archiveDirectory: z.string().max(32_000).optional(),
   filterPreset: z
     .object({
+      hideEmpty: z.boolean(),
+      hideSystem: z.boolean(),
+      hideStickers: z.boolean(),
+      mergeConsecutive: z.boolean(),
       hideDiceCommands: z.boolean(),
       hideImages: z.boolean(),
       hideOffTopic: z.boolean(),
@@ -310,6 +345,7 @@ const automaticBackupChannels = new Set([
   'records:create',
   'records:update',
   'records:edit-message',
+  'records:organize',
   'records:delete',
   'records:move',
   'records:probe',
@@ -378,6 +414,16 @@ export function registerIpc(
     ({ id: moduleId, direction }) => repository.moveModule(moduleId, direction)
   )
 
+  register(
+    'records:organize',
+    z.object({
+      moduleId: id,
+      recordId: id.optional(),
+      action: logAction,
+      versions: z.array(z.object({ id, updatedAt: z.string() }).strict())
+    }).strict(),
+    ({ moduleId, recordId, action, versions }) => repository.organize(moduleId, recordId, action, versions)
+  )
   register(
     'records:edit-message',
     z.object({

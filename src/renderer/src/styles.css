@@ -4076,3 +4076,52 @@ body[data-dragging='true'] .resource-tile[data-dragging='true'] {
 .message-editor-fields .error-text { color: var(--danger); white-space: pre-wrap; }
 
 .message-editor-fields input, .message-editor-fields textarea { font-size: calc(13px * var(--display-scale, 1)); font-weight: 400; }
+
+/* 正文内的整理入口和连续发言保持每条原消息独立定位、独立编辑。 */
+.detail-meta { align-items: center; }
+.detail-meta .organize-button { margin-left: auto; color: var(--accent); }
+.modal-actions .delete-line { color: var(--danger); margin-right: auto; }
+.log-preview article p { white-space: pre-wrap; overflow-wrap: anywhere; }
+.log-preview article:has(+ article[data-continued]) {
+  border-bottom-color: transparent;
+  padding-bottom: 0;
+}
+.log-preview article[data-continued] { padding-top: 0; }
+.message-editor-fields input[type='checkbox'],
+.message-editor-fields input[type='radio'] {
+  accent-color: var(--accent);
+  width: auto;
+  min-height: 0;
+  height: auto;
+  margin: 0;
+  padding: 0;
+  flex-shrink: 0;
+}
+
+.lb-dialog button,
+.lb-preview button {
+  cursor: pointer;
+}
+.lb-dialog button:not(.lb-list-row, .primary, .dropdown-trigger, [role="option"]),
+.lb-preview button:not(.primary, .dropdown-trigger, [role="option"]) {
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.lb-body button:not(.lb-list-row, .primary, .dropdown-trigger, [role="option"]),
+.lb-preview button:not(.primary, .dropdown-trigger, [role="option"]) {
+  min-height: 34px;
+  padding: 6px 12px;
+}
+.lb-dialog button:not(.lb-list-row, .primary, .dropdown-trigger, [role="option"]):hover,
+.lb-preview button:not(.primary, .dropdown-trigger, [role="option"]):hover {
+  color: var(--accent);
+  background: var(--panel2);
+}
+.lb-dialog .lb-list-row { cursor: pointer; }
+.lb-dialog button:disabled { cursor: not-allowed; }
+.lb-preview .lb-compare, .lb-dialog .lb-compare { gap: 14px; }
+.lb-preview .lb-sample, .lb-dialog .lb-sample { background: var(--panel2); }
+.modal:has(.lb-preview .lb-compare) { width: min(900px, 100%); }
+.settings-card:has(.lb-check) .secondary { margin-top: 12px; }

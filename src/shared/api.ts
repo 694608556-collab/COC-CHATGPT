@@ -1,3 +1,4 @@
+import type { LogAction, ManualFormat } from './logbook'
 import type { Coc7ImportPreview } from './coc7-import'
 import type {
   AppSettings,
@@ -130,7 +131,14 @@ export interface CocApi {
     move(id: string, direction: -1 | 1): Promise<void>
   }
   records: {
-    /** 保存说话者及完整正文，旧版本草稿拒绝写入。 */
+    /** 整理命令仅接受用户意图和版本号，更新内容由主进程生成。 */
+    organize(
+      moduleId: string,
+      recordId: string | undefined,
+      action: LogAction,
+      versions: Array<Pick<SessionRecord, 'id' | 'updatedAt'>>
+    ): Promise<SessionRecord[]>
+    /** 保存团内称呼及完整正文，旧版本草稿拒绝写入。 */
     editMessage(
       id: string,
       messageId: string,
@@ -143,6 +151,7 @@ export interface CocApi {
       name?: string
       link?: string
       manualContent?: string
+      manualFormat?: ManualFormat
       playDate?: string
       sequenceNo?: number
       status?: SessionRecord['status']
@@ -155,7 +164,7 @@ export interface CocApi {
           SessionRecord,
           'name' | 'link' | 'manualContent' | 'playDate' | 'dateSource' | 'status' | 'fetchedAt'
         >
-      >
+      > & { manualFormat?: ManualFormat; expectedUpdatedAt?: string }
     ): Promise<SessionRecord>
     delete(id: string): Promise<void>
     move(id: string, direction: -1 | 1): Promise<void>

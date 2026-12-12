@@ -179,7 +179,7 @@ export class FileService {
   }
 
   private exportableLog(record: SessionRecord): NormalizedLog {
-    const log = record.manualContent ? manualLog(record) : record.rawContent
+    const log = record.rawContent ?? (record.manualContent ? manualLog(record) : undefined)
     if (!log) throw new AppError('EXPORT_CONTENT_MISSING', 'CONVERSION', '尚无可导出的正文，请先检测链接。')
     if (!record.manualContent && record.link !== record.cacheSourceUrl) {
       throw new AppError('EXPORT_CACHE_STALE', 'CONVERSION', '链接已经修改，请重新检测后再导出。')

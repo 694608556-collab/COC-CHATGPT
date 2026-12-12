@@ -4,6 +4,7 @@ import path from 'node:path'
 import zlib from 'node:zlib'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { AppDatabase } from '../../src/main/database'
+import { renderLogText } from '../../src/shared/document-renderer'
 import { FileService } from '../../src/main/file-service'
 import { AppRepository } from '../../src/main/repository'
 import { SeaLogService, type FetchLike } from '../../src/main/sea-log-service'
@@ -176,8 +177,11 @@ describe('safe local export', () => {
       pdfInputs.push(html)
       return Buffer.from('%PDF-test')
     })
-    const txt = await service.exportRecord(first.id, 'txt')
-    const text = fs.readFileSync(txt.path, 'utf8')
+    // 旧预设 + v1 日志保留历史过滤行为。新版从旧库、新库导出均保留混排的文字。
+    const fresh = repository.findRecord(first.id).rawContent!
+    expect(fresh.parserVersion).toBe(2)
+    const legacy = { ...fresh, parserVersion: 1 }
+    const text = renderLogText(legacy, { ...repository.getSettings().filterPreset, hideStickers: undefined })
     expect(text).toContain('19:30 KP')
     expect(text).not.toContain('\u3000\u3000\u8c03\u67e5\u5f00\u59cb')
     expect(text).toContain('保留正文')
@@ -187,6 +191,19 @@ describe('safe local export', () => {
     expect(text).not.toContain('\u5012\u6c34')
     expect(text).not.toContain('[\u56fe\u7247]')
     expect(text).not.toContain('https://example.com/handout.png')
+    for (const rawContent of [legacy, fresh]) {
+      repository.updateRecord(first.id, { rawContent })
+      const modern = fs.readFileSync((await service.exportRecord(first.id, 'txt')).path, 'utf8')
+      expect(modern).toContain('19:30 KP')
+      expect(modern).toContain('　　调查开始')
+      expect(modern).toContain('保留正文')
+      expect(modern).not.toContain('2025-03-08')
+      expect(modern).not.toContain('[图片]')
+      expect(modern).not.toContain('https://example.com/handout.png')
+      expect(modern).not.toContain('seal-account')
+      expect(modern).not.toContain('.r侦查')
+      expect(modern).not.toContain('倒水')
+    }
 
     const docx = await service.exportRecord(first.id, 'docx')
     expect(fs.readFileSync(docx.path).subarray(0, 2).toString()).toBe('PK')
