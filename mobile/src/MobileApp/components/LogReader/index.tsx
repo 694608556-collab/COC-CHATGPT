@@ -1,6 +1,9 @@
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { useVisibleViewport } from '../../useVisibleViewport'
+import { EditOptions } from '../../../../../src/shared/LogbookTools'
+import { groupMessages, sourceMessageForEdit } from '../../../../../src/shared/log-filter'
+import type { LogAction } from '../../../../../src/shared/logbook'
 import type { FilterPreset, SessionRecord } from '../../../../../src/shared/types'
 import { compileBodyQuery, matchRanges, recordMessages, searchExcerpt } from '../../../data/search'
 import { SystemMessage } from '../SystemMessage'
@@ -53,8 +56,10 @@ export function LogReader(props: {
   preset: FilterPreset
   busy: boolean
   revision: number
-  /** 保存单段正文，失败拒绝并由阅读器保留编辑草稿。 */
-  onSaveText(messageId: string, text: string, revision: number, speaker: string): Promise<void>
+  /** 按打开时的版本提交发言相关操作，失败时保留未保存草稿。 */
+  onMessage(action: LogAction, revision: number): Promise<void>
+  onOrganize(): void
+  onConfirm(message: string): Promise<boolean>
   onBack(): void
   onEdit(): void
   onFetch(): void
@@ -65,23 +70,64 @@ export function LogReader(props: {
   onExportMore(filters: FilterPreset): void
 }) {
   const filters = props.preset
-  const [bodyDraft, setBodyDraft] = useState<{ id: string; text: string; speaker: string; revision: number }>()
+  const [bodyDraft, setBodyDraft] = useState<{
+    id: string
+    text: string
+    speaker: string
+    scope: 'one' | 'session' | 'module'
+    revision: number
+  }>()
   const [bodyError, setBodyError] = useState('')
   const [bodySaving, setBodySaving] = useState(false)
-  /** @param id 原消息ID。 @param text 原始文字。 @returns 无返回值，打开独立草稿。 */
-  function beginBodyEdit(id: string, text: string): void {
+  useEffect(() => {
+    function cancel() {
+      if (!bodySaving) setBodyDraft(undefined)
+    }
+    window.addEventListener('logbook-body-cancel', cancel)
+    return () => window.removeEventListener('logbook-body-cancel', cancel)
+  }, [bodySaving])
+  /** @param id 原消息ID。  @returns 无返回值，打开独立草稿。 */
+  function beginBodyEdit(id: string): void {
     if (props.busy || bodySaving) return
     setBodyError('')
-    const original = props.record.rawContent?.messages.find((message) => message.id === id)
-    setBodyDraft({ id, text: original?.text ?? text, speaker: original?.displayName ?? '', revision: props.revision })
+    const original = sourceMessageForEdit(props.record, id)
+    if (!original) return
+    setBodyDraft({
+      id,
+      text: original.text,
+      speaker: original.displayName === '未知发言者' ? '未署名' : original.displayName,
+      scope: 'one',
+      revision: props.revision
+    })
   }
   /** @returns 保存结束后resolve，无返回值。失败保留草稿及错误。 */
-  async function saveBodyDraft(): Promise<void> {
+  async function saveBodyDraft(remove = false): Promise<void> {
     if (!bodyDraft || bodySaving) return
     setBodySaving(true)
     setBodyError('')
     try {
-      await props.onSaveText(bodyDraft.id, bodyDraft.text, bodyDraft.revision, bodyDraft.speaker)
+      if (remove && !(await props.onConfirm('删除此条发言？可在「正文整理」中恢复。'))) return
+      if (!remove && bodyDraft.scope !== 'one') {
+        const range = bodyDraft.scope === 'module' ? '整个模组' : '当前场次'
+        if (
+          !(await props.onConfirm(
+            '将' + range + '内匹配的发言同步改称为「' + bodyDraft.speaker + '」？正文只修改当前这条。'
+          ))
+        )
+          return
+      }
+      await props.onMessage(
+        remove
+          ? { kind: 'delete', id: bodyDraft.id }
+          : {
+              kind: 'edit',
+              id: bodyDraft.id,
+              text: bodyDraft.text,
+              name: bodyDraft.speaker,
+              scope: bodyDraft.scope
+            },
+        bodyDraft.revision
+      )
       setBodyDraft(undefined)
     } catch (error) {
       setBodyError('正文保存失败，请重试。' + (error instanceof Error ? error.message : ''))
@@ -112,6 +158,16 @@ export function LogReader(props: {
   )
   const pages = Math.max(1, Math.ceil(messages.length / 100))
   const currentPage = Math.min(page, pages - 1)
+  // 按原消息分页。合并仅改变卡片排版，搜索定位和编辑仍持有各条消息的原始索引。
+  const groups = useMemo(() => {
+    let index = currentPage * 100
+    const pageRows = messages.slice(index, index + 100)
+    return groupMessages(pageRows, filters).map((rows) => {
+      const first = index
+      index += rows.length
+      return { first, rows }
+    })
+  }, [messages, filters, currentPage])
   // 正文切页提交后回顶；搜索切页由下方命中定位负责，避免覆盖搜索目标。
   // 不依赖输入词/命中请求变化，普通阅读和清空搜索不会触发回顶。
   useLayoutEffect(() => {
@@ -171,6 +227,9 @@ export function LogReader(props: {
         <button disabled={props.busy} onClick={props.onEdit}>
           编辑场次
         </button>
+        <button disabled={props.busy || !hasBody} onClick={props.onOrganize}>
+          正文整理
+        </button>
         <button className="primary" disabled={props.busy || !hasBody} onClick={() => props.onExport(filters)}>
           导出 TXT
         </button>
@@ -216,12 +275,23 @@ export function LogReader(props: {
           >
             <h2>编辑正文</h2>
             <div className="dialog-body">
-                <label className="field">
-                  说话者
-                  <input value={bodyDraft.speaker} disabled={bodySaving}
-                    onChange={(event) => setBodyDraft({ ...bodyDraft, speaker: event.target.value })} />
-                </label>
-                <label className="field">
+              <label className="field">
+                团内称呼
+                <input
+                  value={bodyDraft.speaker}
+                  disabled={bodySaving}
+                  onChange={(event) => setBodyDraft({ ...bodyDraft, speaker: event.target.value })}
+                />
+              </label>
+              <fieldset className="body-edit-options" disabled={bodySaving}>
+                <EditOptions
+                  record={props.record}
+                  messageId={bodyDraft.id}
+                  scope={bodyDraft.scope}
+                  onScope={(scope) => setBodyDraft({ ...bodyDraft, scope })}
+                />
+              </fieldset>
+              <label className="field">
                 正文内容
                 <textarea
                   autoFocus
@@ -233,6 +303,13 @@ export function LogReader(props: {
               {bodyError && <SystemMessage kind="error" message={bodyError} autoHide={false} />}
             </div>
             <div className="dialog-actions">
+              <button
+                className="danger remove-message"
+                disabled={bodySaving}
+                onClick={() => void saveBodyDraft(true)}
+              >
+                删除此条
+              </button>
               <button disabled={bodySaving} onClick={() => setBodyDraft(undefined)}>
                 取消
               </button>
@@ -260,7 +337,7 @@ export function LogReader(props: {
                 label="搜索整场正文"
                 searchLabel="搜索整场正文"
                 clearLabel="清空正文搜索"
-                placeholder="发言者或正文文字"
+                placeholder="团内称呼或正文文字"
                 onChange={editSearch}
               />
             </label>
@@ -336,43 +413,53 @@ export function LogReader(props: {
             条。搜索跳转保留上下文，图片链接未离线下载。
           </p>
           <div className="messages">
-            {messages.slice(currentPage * 100, (currentPage + 1) * 100).map((message, offset) => {
-              const index = currentPage * 100 + offset
-              return (
-                <article
-                  tabIndex={0}
-                  aria-label="双击编辑正文"
-                  onDoubleClick={() => beginBodyEdit(message.id, message.text)}
-                  onKeyDown={(event) => {
-                    if (event.key === 'Enter') {
-                      event.preventDefault()
-                      beginBodyEdit(message.id, message.text)
+            {groups.map(({ first, rows }) => {
+              const parts = rows.map((message, offset) => {
+                const index = first + offset
+                return (
+                  <article
+                    tabIndex={0}
+                    aria-label="双击编辑正文"
+                    onDoubleClick={() => beginBodyEdit(message.id)}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter') {
+                        event.preventDefault()
+                        beginBodyEdit(message.id)
+                      }
+                    }}
+                    data-message-index={index}
+                    className={
+                      (rows.length === 1 ? 'message' : 'message-part') +
+                      (selectedHit !== null && hits[selectedHit] === index ? ' search-target' : '')
                     }
-                  }}
-                  data-message-index={index}
-                  className={
-                    'message' + (selectedHit !== null && hits[selectedHit] === index ? ' search-target' : '')
-                  }
-                  key={index}
-                  ref={(node) => {
-                    if (node) messageNodes.current.set(index, node)
-                    else messageNodes.current.delete(index)
-                  }}
-                >
-                  {message.header && (
-                    <header>
-                      <Highlight text={message.header} query={needle} />
-                    </header>
-                  )}
-                  <p>
-                    <Highlight text={message.text || '\u00a0'} query={needle} />
-                  </p>
-                  {message.images.map((image, i) => (
-                    <p className="source-link" key={i}>
-                      [图片链接] {image.url}
+                    key={index}
+                    ref={(node) => {
+                      if (node) messageNodes.current.set(index, node)
+                      else messageNodes.current.delete(index)
+                    }}
+                  >
+                    {message.header && (!offset || (needle && matcher.has(message.header))) && (
+                      <header>
+                        <Highlight text={message.header} query={needle} />
+                      </header>
+                    )}
+                    <p>
+                      <Highlight text={message.text || '\u00a0'} query={needle} />
                     </p>
-                  ))}
-                </article>
+                    {message.images.map((image, i) => (
+                      <p className="source-link" key={i}>
+                        [图片链接] {image.url}
+                      </p>
+                    ))}
+                  </article>
+                )
+              })
+              return rows.length === 1 ? (
+                parts[0]
+              ) : (
+                <div key={'group-' + first} className="message message-group">
+                  {parts}
+                </div>
               )
             })}
           </div>

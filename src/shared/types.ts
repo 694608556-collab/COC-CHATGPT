@@ -92,6 +92,10 @@ export interface NormalizedLog {
 }
 
 export interface FilterPreset {
+  hideEmpty?: boolean
+  hideStickers?: boolean
+  hideSystem?: boolean
+  mergeConsecutive?: boolean
   hideDiceCommands: boolean
   hideImages: boolean
   hideOffTopic: boolean

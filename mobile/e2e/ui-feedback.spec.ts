@@ -113,7 +113,21 @@ test('中文链接状态、末尾日期、紧凑操作栏与导出格式键盘�
   await expect(page.locator('[data-drag-id="demo-manual"] .record-status')).toContainText('手动内容')
   await page.locator('[data-drag-id="demo-long"] .record-card').click()
   const actions = page.locator('.reader-actions')
-  expect(await actions.evaluate((node) => getComputedStyle(node).justifyContent)).toBe('flex-start')
+  // 同一条 flex-start 规则在不同浏览器的计算值序列化不同，同时核对实际左对齐。
+  const expectedStart = await actions.evaluate((node) => {
+    const reference = document.createElement('div')
+    reference.style.cssText = 'position:fixed;visibility:hidden;display:flex;justify-content:flex-start'
+    node.ownerDocument.body.appendChild(reference)
+    const value = getComputedStyle(reference).justifyContent
+    reference.remove()
+    return value
+  })
+  await expect(actions).toHaveCSS('display', 'flex')
+  await expect(actions).toHaveCSS('justify-content', expectedStart)
+  const leftGap = await actions.evaluate((node) =>
+    Math.abs(node.querySelector('button')!.getBoundingClientRect().left - node.getBoundingClientRect().left)
+  )
+  expect(leftGap).toBeLessThanOrEqual(1)
   await expect(page.getByLabel('隐藏骰指令')).toHaveCount(0)
   await expect(page.getByLabel('隐藏题外话')).toHaveCount(0)
   await expect(page.getByLabel('隐藏时间', { exact: true })).toHaveCount(0)

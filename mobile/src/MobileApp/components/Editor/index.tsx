@@ -10,6 +10,8 @@ import {
   convertCharacterEdition,
   createSkill
 } from '../../../../../src/shared/coc-rules'
+import { ManualPreview } from '../../../../../src/shared/LogbookTools'
+import type { ManualFormat } from '../../../../../src/shared/logbook'
 import type { Edit } from '../../../data/edit'
 import type { MobileSnapshot } from '../../../data/types'
 import { RemoveButton } from '../RemoveButton'
@@ -27,7 +29,7 @@ export function Editor(props: {
   initial: Edit
   snapshot: MobileSnapshot
   busy: boolean
-  onSave(edit: Edit): Promise<void>
+  onSave(edit: Edit, format?: ManualFormat): Promise<void>
   onClose(): void
   onConfirm(message: string): Promise<boolean>
   toolbarTarget: HTMLElement | null
@@ -47,6 +49,7 @@ export function Editor(props: {
     return JSON.parse(JSON.stringify(initial))
   })
   const [draft, setDraft] = useState<Edit>(original)
+  const [format, setFormat] = useState<ManualFormat>()
   const [error, setError] = useState('')
   const [importIssues, setImportIssues] = useState(props.importSummary?.issues ?? [])
   const [importReminder, setImportReminder] = useState(0)
@@ -57,7 +60,7 @@ export function Editor(props: {
   }
   const [nameSuggestionRequest, setNameSuggestionRequest] = useState(0)
   const itemLayout = useItemLayout()
-  const dirty = JSON.stringify(draft) !== JSON.stringify(original)
+  const dirty = format !== undefined || JSON.stringify(draft) !== JSON.stringify(original)
   const title = props.importSummary
     ? '导入七版角色卡预览'
     : draft.kind === 'module'
@@ -284,7 +287,7 @@ export function Editor(props: {
           }
           setError('')
           void props
-            .onSave(draft)
+            .onSave(draft, format)
             .catch((e) => setError(e instanceof Error ? e.message : '保存失败，请重试。'))
         }}
       >
@@ -440,11 +443,20 @@ export function Editor(props: {
                   { value: 'online', label: '海豹日志链接' }
                 ]}
               />
-              {draft.value.sourceType === 'manual'
-                ? text('手动正文', draft.value.manualContent ?? '', (manualContent) =>
+              {draft.value.sourceType === 'manual' ? (
+                <>
+                  {text('手动正文', draft.value.manualContent ?? '', (manualContent) =>
                     record({ ...draft.value, manualContent })
-                  )
-                : field('海豹日志链接', draft.value.link ?? '', (link) => record({ ...draft.value, link }))}
+                  )}
+                  <ManualPreview
+                    text={draft.value.manualContent ?? ''}
+                    format={format ?? 'auto'}
+                    onFormat={setFormat}
+                  />
+                </>
+              ) : (
+                field('海豹日志链接', draft.value.link ?? '', (link) => record({ ...draft.value, link }))
+              )}
             </>
           )}
           {c && (

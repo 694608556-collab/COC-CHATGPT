@@ -913,53 +913,6 @@ input[type='checkbox']:checked::after {
 .field select {
   min-width: 0;
 }
-.dropdown-trigger {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  width: 100%;
-  text-align: left;
-  margin: 0;
-}
-.dropdown-trigger > span:first-child {
-  min-width: 0;
-  overflow-wrap: break-word;
-}
-.dropdown-trigger > span:last-child {
-  flex-shrink: 0;
-  margin-left: 8px;
-  color: var(--muted);
-}
-.dropdown-options {
-  position: fixed;
-  z-index: 120;
-  padding: 5px;
-  overflow-y: auto;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--panel);
-  color: var(--text);
-  font-size: calc(13px * var(--display-scale, 1));
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.12);
-}
-.dropdown-options > button {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  width: 100%;
-  min-height: 44px;
-  margin: 0;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: inherit;
-  text-align: left;
-}
-.dropdown-options > button.highlighted,
-.dropdown-options > button[aria-selected='true'] {
-  background: var(--soft);
-  color: var(--accent);
-}
 .editor textarea {
   min-height: 72px;
   padding: 6px 8px;
@@ -1942,3 +1895,28 @@ input[type='checkbox']:checked::after {
 .message {
   touch-action: manipulation;
 }
+
+/* 正文整理使用应用的配色和字号。合并后的每一段仍可单独编辑或搜索定位。 */
+.reading-options,
+.body-edit-options {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+}
+.reading-options { margin-top: 8px; }
+.body-editor .dialog-actions .remove-message {
+  margin-left: 0;
+  margin-right: auto;
+}
+.body-editor .dialog-actions button {
+  padding-inline: clamp(6px, 2.3vw, 12px);
+}
+.message-part {
+  border-radius: 6px;
+  touch-action: manipulation;
+}
+.message-part + .message-part { padding-top: 5px; }
+.message-part:focus,
+.message-part.search-target { outline: 2px solid var(--accent); }
+.message-group .message-part p:last-child { margin-bottom: 0; }

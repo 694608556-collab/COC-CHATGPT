@@ -214,11 +214,13 @@ export function prepareFetchUploadInBackground(
   record: SessionRecord,
   text?: string,
   channel?: FetchWorkerChannel,
-  losslessTransfer = false
+  losslessTransfer = false,
+  previous?: SessionRecord,
+  aliases?: SessionRecord[]
 ): Promise<FetchUpload> {
   // 当前只上传一场；即使界面已加载其他正文，也不能把它们复制进 Worker。
   return runJob(
-    { type: 'prepare-fetch-upload', snapshot: { ...snapshot, records: [] }, record, text, losslessTransfer },
+    { type: 'prepare-fetch-upload', snapshot: { ...snapshot, records: [] }, record, text, losslessTransfer, previous, aliases },
     channel
   )
 }

@@ -7,9 +7,13 @@ export type SearchMessageText = { header: string; text: string }
  * @param rows Complete original-validated tuple list. @param preset Exact current reading filters.
  * @returns All visible header/text pairs, preserving ordering and complete text.
  */
-export function projectSearchTuples(rows: unknown, preset: FilterPreset): SearchMessageText[] {
+export function projectSearchTuples(
+  rows: unknown,
+  preset: FilterPreset,
+  parserVersion = 1
+): SearchMessageText[] {
   if (!Array.isArray(rows)) throw new Error('正文搜索投影消息数组无效。')
-  const project = createLogTextProjector(preset),
+  const project = createLogTextProjector(preset, parserVersion),
     result: SearchMessageText[] = []
   for (const row of rows) {
     // Validate hidden tuples too; filtering cannot conceal a malformed tail.

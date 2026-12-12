@@ -9,8 +9,8 @@ android {
         applicationId "coc.logbook"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 56
-        versionName "1.0.8"
+        versionCode 60
+        versionName "1.1.0"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         externalNativeBuild { cmake { arguments '-DANDROID_STL=c++_static'; cppFlags '-O3' } }
         aaptOptions {
