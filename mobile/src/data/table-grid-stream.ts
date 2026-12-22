@@ -1,3 +1,4 @@
+import { csvSeparator, literalCsvRows } from '../../../src/shared/table-grid'
 import { Inflate } from 'fflate'
 import * as XLSX from 'xlsx'
 import { StreamSha256 } from './stream-sha256'
@@ -10,6 +11,9 @@ import type { Coc7WorksheetProjection } from './table-dom-worksheet'
 
 type Cell = string | number | boolean | null
 export interface TableGridStreamOptions {
+  /** Log entries need the original CSV fields and civil dates. Generic grid readers keep their old projection. */
+  literalCsv?: boolean
+  literalDates?: boolean
   name: string
   format: 'csv' | 'xlsx'
   source(): AsyncIterable<Uint8Array>
@@ -29,7 +33,7 @@ export interface TableGridStreamOptions {
   writeString(index: number, value: string): Promise<void> | void
   readString(index: number): Promise<string> | string
   /** XLSX callbacks follow ZIP order. Consumers must stage/sort by this workbook order. */
-  onSheetStart(info: { name: string; order: number; mergedRanges?: string[] }): Promise<void> | void
+  onSheetStart(info: { name: string; order: number; mergedRanges?: string[]; date1904?: boolean }): Promise<void> | void
   onRow(row: { index: number; values: Cell[] }): Promise<void> | void
   onCell?(cell: {
     address: string
@@ -718,6 +722,7 @@ async function xlsx(options: TableGridStreamOptions) {
   phase('rootRelationships')
   const office = [...rootRels.values()].filter((rel) => rel.type.endsWith('/officeDocument'))
   if (office.length !== 1 || !zip.paths.has(office[0]!.target)) throw new Error('XLSX工作簿主体缺失或重复。')
+  let date1904 = false
   const workbook = office[0]!.target,
     sheetRefs: Array<{ name: string; id: string }> = [],
     rels = new Map<string, { target: string; type: string }>()
@@ -728,6 +733,7 @@ async function xlsx(options: TableGridStreamOptions) {
       text() {},
       end() {},
       start(name, attrs) {
+        if (name === 'workbookPr') date1904 = /^(?:true|1)$/i.test(attrs.date1904 ?? '')
         if (name !== 'sheet') return
         const id = attrs['r:id'] ?? Object.entries(attrs).find(([key]) => key.endsWith(':id'))?.[1]
         if (!attrs.name || !id) throw new Error('工作表名称或关系缺失。')
@@ -831,6 +837,7 @@ async function xlsx(options: TableGridStreamOptions) {
     await options.onSheetStart({
       name: sheet.name,
       order: sheet.order,
+      ...(date1904 ? { date1904 } : {}),
       mergedRanges: collectMerges ? JSON.parse(await options.readString(mergeIndex!)) as string[] : []
     })
     // Chart/dialog/macro sheets have no imported cell grid in the legacy
@@ -889,24 +896,6 @@ async function xlsx(options: TableGridStreamOptions) {
   phase('completeWorksheetValidation')
 }
 
-function csvSeparator(sample: string) {
-  const directive = /^sep=(.)\r?\n|^sep=(.)\r/.exec(sample)
-  if (directive) return { separator: directive[1] ?? directive[2]!, prefix: directive[0].length }
-  const weights: Record<string, number> = { ',': 3, '\t': 2, ';': 1, '|': 0 },
-    counts: Record<string, number> = {}
-  let quoted = false
-  for (const char of sample.slice(0, 1024)) {
-    if (char === '"') quoted = !quoted
-    else if (!quoted && Object.prototype.hasOwnProperty.call(weights, char))
-      counts[char] = (counts[char] ?? 0) + 1
-  }
-  const choices = Object.keys(counts).length ? counts : weights
-  const ordered = Object.keys(choices).sort((a, b) => choices[a]! - choices[b]! || weights[a]! - weights[b]!)
-  return {
-    separator: ordered[ordered.length - 1] ?? ',',
-    prefix: 0
-  }
-}
 async function csv(options: TableGridStreamOptions) {
   const iterator = proved(options)[Symbol.asyncIterator]()
   let decoder: TextDecoder | undefined
@@ -1000,6 +989,19 @@ async function csv(options: TableGridStreamOptions) {
   }
   /** Queue a complete record without retaining a whole source or delaying backpressure. */
   async function emit() {
+    if (options.literalCsv) {
+      const values = literalCsvRows(line, separator)[0]!
+      if (options.onCell) for (const [column, value] of values.entries()) {
+        if (value) await options.onCell({ address: XLSX.utils.encode_cell({ r: row, c: column }),
+          type: 's', hasFormula: false, value })
+      }
+      await options.onRow({ index: row++, values })
+      line = ''
+      first = true
+      rowBytes = 0
+      columns = 1
+      return
+    }
     if (pendingRows.length && rowBytes > batchTextBudget - pendingBytes) await flushRows()
     pendingRows.push(line)
     pendingWidths.push(columns)
@@ -1060,6 +1062,8 @@ async function csv(options: TableGridStreamOptions) {
       position = match.index + char.length
       if (pendingCR) {
         pendingCR = false
+        if (options.literalCsv && quoted && !quotePending && char === '\n')
+          await consumeCharacter('\r')
         await consumeCharacter(char === '\n' ? '\n' : '\r')
         if (char === '\n') continue
       }

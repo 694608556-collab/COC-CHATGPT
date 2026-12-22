@@ -54,6 +54,18 @@ const COMMON_SKILLS: Array<[string, number, number]> = [
   ['追踪', 10, 10]
 ]
 
+// 导入的成功率可能只存于 base。对照同版默认值，不能据此推算点数来源。
+export function isSummarySkill(skill: Skill, edition: Edition): boolean {
+  if (skill.occupation || skill.interest || skill.growth) return true
+  const name = skill.name.trim()
+  if (!name || !skill.base) return false
+  const preset = COMMON_SKILLS.find(([label]) => label === name)
+  // 切版会保留原版技能。内置行即使没有加点，手改总值也应可见。
+  if (!preset) return true
+  if (skill.builtIn) return skill.base !== preset[1] && skill.base !== preset[2]
+  return skill.base !== preset[edition === 6 ? 1 : 2]
+}
+
 export function builtInSkills(edition: Edition): Skill[] {
   return COMMON_SKILLS.map(([name, base6, base7]) => ({
     id: createId(),

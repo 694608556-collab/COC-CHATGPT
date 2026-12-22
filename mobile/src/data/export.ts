@@ -1,9 +1,10 @@
-import { filterMediaText } from '../../../src/shared/log-filter'
+import { tableManualView } from './table-manual'
+import { filterManualText, plainExport } from '../../../src/shared/log-filter'
 import { renderLogText, renderWordHtml } from '../../../src/shared/document-renderer'
 import type { FilterPreset, SessionRecord, ModuleRecord, NormalizedLog } from '../../../src/shared/types'
 import { textPdf } from './pdf'
 import type { PdfOptions } from './pdf'
-import { createTextDocx } from './docx'
+import { createTextDocx, sessionHeading } from './docx'
 export { textPdf } from './pdf'
 import { recordExportName, combinedExportName } from '../../../src/shared/export-filenames'
 export type ExportFormat = 'raw' | 'txt' | 'doc' | 'dialogue-doc' | 'docx' | 'pdf'
@@ -16,7 +17,8 @@ export const EXPORT_LABELS: Record<ExportFormat, string> = {
   pdf: 'PDF'
 }
 export function asLog(record: SessionRecord): NormalizedLog {
-  if (record.rawContent) return record.rawContent
+  const log = tableManualView(record).rawContent
+  if (log) return log
   if (record.manualContent === undefined) throw new Error('此场次没有正文，无法导出：' + record.name)
   return {
     parserVersion: 1,
@@ -45,7 +47,12 @@ export async function createExport(
 ) {
   filters = { ...filters, indentFirstLine: false, darkDisplay: false }
   if (!records.length) throw new Error('没有选中场次。')
-  const sessions = records.map((record) => ({ record, log: asLog(record) }))
+  const sessions = records.map((source) => {
+    const record = tableManualView(source)
+    const log = asLog(record)
+    if (!record.rawContent) plainExport(log)
+    return {record, log}
+  })
   const name = combined
     ? combinedExportName(module.name, format)
     : recordExportName(module.name, records[0]!.name, records[0]!.playDate, format)
@@ -90,10 +97,10 @@ export async function createExport(
     sessions
       .map(
         (s) =>
-          (combined ? s.record.name + ' · ' + (s.record.playDate || '') + '\r\n\r\n' : '') +
+          (combined ? sessionHeading(s.record) + '\r\n\r\n' : '') +
           (s.record.rawContent
             ? renderLogText(s.log, filters)
-            : filterMediaText(s.record.manualContent!, filters))
+            : filterManualText(s.record.manualContent!, filters))
       )
       .join('\r\n\r\n')
   if (format === 'txt') return { name, mime: 'text/plain', bytes: new TextEncoder().encode(text) }

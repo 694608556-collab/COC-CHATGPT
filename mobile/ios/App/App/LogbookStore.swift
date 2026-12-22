@@ -459,7 +459,15 @@ final class LogbookStore {
     /// Replace only the explicit manual member; retain the original raw JSON
     /// tokens exactly, including numeric spelling and escapes.
     private func writeManual(_ value: LogbookJSON, position: Int? = nil) throws {
-        guard let id = value["id"] as? String, let manual = value["manualContent"] as? String, value["rawContent"] == nil else { throw LogbookFailure("手动差量字段无效。") }
+        guard let id = value["id"] as? String, value["rawContent"] == nil,
+              value["sourceType"] as? String == "manual" else { throw LogbookFailure("手动差量字段无效。") }
+        guard let manual = value["manualContent"] as? String else {
+            guard value["manualContent"] == nil, value["dateSource"] as? String == "manual",
+                  let date = value["playDate"] as? String, !date.isEmpty else { throw LogbookFailure("手动差量日期无效。") }
+            let head = try chunks.store(logbookText(value), key: "metadata:" + id)
+            try execute("UPDATE records SET metadata=? WHERE id=?", [head, id])
+            return
+        }
         var metadata = value; metadata.removeValue(forKey: "manualContent")
         let head = try logbookText(metadata), tail = try LogbookBackupJSON.replacingManual(Data(bodyText(id).utf8), manual: manual)
         if deviceSpace { try LogbookCapacity.require(available: available, additional: LogbookCapacity.estimate(head.utf8.count + tail.utf8.count, copies: 4)) }
@@ -581,8 +589,9 @@ final class LogbookStore {
                 let id = value["id"] as! String
                 guard let old = existing[id] else { try writeRecord(value, position: index); continue }
                 // A touched manual draft is stored independently; unchanged online bodies stay in SQLite.
-                if value["manualContent"] != nil || (old["link"] as? String != value["link"] as? String) || (old["sourceType"] as? String != value["sourceType"] as? String) {
-                    if old["link"] as? String == value["link"] as? String, old["sourceType"] as? String == value["sourceType"] as? String,
+                let sameSource = LogbookValidation.sameRecordSource(old, value)
+                if value["manualContent"] != nil || !sameSource {
+                    if sameSource,
                        value["manualContent"] != nil, value["rawContent"] == nil { try writeManual(value, position: index) }
                     else { try writeRecord(value, position: index) }
                 } else if try logbookData(old) != logbookData(value) {
@@ -619,6 +628,7 @@ final class LogbookStore {
                           let text = String(data: bytes, encoding: .utf8) else { throw LogbookFailure("检测暂存回读校验失败；未保存。") }
                     var value = try logbookObject(text)
                     try batch.validate(value)
+                    if batch.preserved.contains(id) { return }
                     let body = value.removeValue(forKey: "rawContent")
                     try execute("UPDATE records SET metadata=? WHERE id=?", [try chunks.store(logbookText(value), key: "metadata:" + id), id])
                     if value["status"] as? String == "valid", body != nil {
@@ -712,6 +722,31 @@ final class LogbookSnapshotUpload {
 }
 
 final class LogbookFetchBatch {
+    private(set) var preserved = Set<String>()
+    /// A successful download must carry meaningful content. Historical imports use their own validation.
+    static func validateContent(_ raw: Any?) throws {
+        guard let log = raw as? LogbookJSON, let rows = log["messages"] as? [LogbookJSON], !rows.isEmpty
+        else { throw LogbookFailure("未收到完整的日志正文。") }
+        var ignored = CharacterSet.whitespacesAndNewlines
+        ignored.insert(charactersIn: "\u{200b}\u{200c}\u{200d}\u{200e}\u{200f}\u{2060}\u{feff}")
+        let visible = ignored.inverted
+        var content = false
+        for row in rows {
+            guard let text = row["text"] as? String, let images = row["images"] as? [LogbookJSON]
+            else { throw LogbookFailure("检测消息结构不完整。") }
+            for image in images {
+                guard let value = image["url"] as? String, let url = URLComponents(string: value),
+                      ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
+                      !(url.host ?? "").isEmpty, url.user == nil, url.password == nil
+                else { throw LogbookFailure("检测消息中的附件无效。") }
+            }
+            if !images.isEmpty || text.rangeOfCharacter(from: visible) != nil { content = true }
+            else if (row["id"] as? String ?? "").rangeOfCharacter(from: visible) == nil {
+                throw LogbookFailure("检测消息缺少标识。")
+            }
+        }
+        guard content else { throw LogbookFailure("日志正文为空，已保留本机数据。") }
+    }
     struct Segment { let offset: UInt64; let bytes: Int; let sha256: String }
     let id = UUID().uuidString
     let url: URL
@@ -754,10 +789,11 @@ final class LogbookFetchBatch {
             guard value["dateSource"] as? String == "manual", value["playDate"] as? String == old["playDate"] as? String else { throw LogbookFailure("检测不得更改手动日期。") }
         }
         if value["status"] as? String == "valid" {
+            try Self.validateContent(value["rawContent"])
             guard value["rawContent"] != nil, value["cacheSourceUrl"] as? String == targets[id]?["link"] as? String else { throw LogbookFailure("成功结果缺少对应来源的正文。") }
         } else if value["rawContent"] != nil { throw LogbookFailure("失败结果不得替换旧正文。") }
     }
-    func stage(_ upload: LogbookSnapshotUpload) throws {
+    func stage(_ upload: LogbookSnapshotUpload, preserveRecord: Bool = false) throws {
         guard upload.expected == expected else { throw LogbookFailure("暂存版本不一致。") }
         try autoreleasepool {
             let snapshot = try upload.snapshot()
@@ -765,6 +801,7 @@ final class LogbookFetchBatch {
             let value = records[0]
             try validate(value)
             let id = value["id"] as! String
+            guard !preserveRecord || value["status"] as? String != "valid" else { throw LogbookFailure("检测状态矛盾。") }
             guard segments[id] == nil else { throw LogbookFailure("检测结果重复。") }
             guard let data = upload.recordJSON else { throw LogbookFailure("完整正文词元未取齐。") }
             guard written + data.count <= maximumBytes else { throw LogbookFailure("检测结果超过本次可用空间预算；整批未保存。") }
@@ -774,6 +811,7 @@ final class LogbookFetchBatch {
                 try output.seekToEnd(); try output.write(contentsOf: data); try output.synchronize()
                 try upload.close()
             } catch { try output.truncate(atOffset: UInt64(written)); throw error }
+            if preserveRecord { preserved.insert(id) }
             segments[id] = Segment(offset: UInt64(written), bytes: data.count, sha256: LogbookArchive.digest(data))
             written += data.count
         }

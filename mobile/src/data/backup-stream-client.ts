@@ -73,6 +73,7 @@ function mime(name: string) {
         doc: 'application/msword',
         docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
         pdf: 'application/pdf',
+        png: 'image/png',
         csv: 'text/csv',
         xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
       } as Record<string, string>

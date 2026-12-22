@@ -1,3 +1,10 @@
+import { usePreviewFocus } from './components/usePreviewFocus'
+import { sameRecordSource } from '../../../src/shared/sea-source'
+import { shareJournal } from '../journal-send'
+import { JournalPanel } from '../../../src/shared/JournalPanel'
+import { actionTitles, recordChange } from '../../../src/shared/journal'
+import { revisions, mergeLibrary } from '../../../src/shared/transfer'
+import { saveTextImage } from '../long-image'
 import { backupExportName } from '../../../src/shared/export-filenames'
 import { retainBodySelection } from '../data/body-cache'
 import { BodySearchCleanupError } from '../data/body-search-stream'
@@ -41,12 +48,16 @@ import { SystemMessage } from './components/SystemMessage'
 import { RemoveButton } from './components/RemoveButton'
 import { applyAction } from '../data/actions'
 import type { DataAction } from '../data/actions'
-import { fetchRecords } from './fetch-records'
+import { checkFetchActive, fetchRecords, type FetchControl } from './fetch-records'
 import { stagedFetch } from './staged-fetch'
 import type { SavedDocument } from '../data/native'
 import { App as CapacitorApp } from '@capacitor/app'
 import { Capacitor } from '@capacitor/core'
 import { ExportDialog } from './components/ExportDialog'
+import { hasLegacyPrimary } from '../data/character-links'
+import { ImageNotice } from './components/CharacterCards/CharacterImageButton'
+import { SelectField } from './components/SelectField'
+import { exportPreset, type ExportPatch } from '../../../src/shared/ExportPreferences'
 import { createExport } from '../data/export'
 import { generateNativePdf } from './native-pdf'
 import { openNativeExportSession } from './export-source'
@@ -64,12 +75,13 @@ import {
   warmTableImportWorker
 } from '../data/table-stream-client'
 import { TableStreamList } from './components/TableStreamList'
-import { tablePreviewBaseline, restoreTableBodies } from '../data/table-preview'
+import { tablePreviewBaseline, restoreTableBodies, tableCacheNames, refreshedTableViews } from '../data/table-preview'
 import { previewCoc7Import } from '../data/coc7-import'
 import type { Coc7ImportSummary } from '../data/coc7-import'
 import {
   importTableInBackground,
   prepareInBackground,
+  prepareResponsiveEdit,
   confirmTableInBackground,
   releaseTableInBackground,
   prepareUploadInBackground,
@@ -219,7 +231,20 @@ export function MobileApp({
     return next
   }
   const [batchCheck, setBatchCheck] = useState(false)
-  const [page, setPage] = useState<'records' | 'characters' | 'settings'>('records')
+  const [journalCard, setJournalCard] = useState<string>()
+  const [journalTransfer, setJournalTransfer] = useState(false)
+  const [journalBusy, setJournalBusy] = useState(false)
+  const journalReturn = useRef<'records' | 'characters' | 'settings'>('records')
+  const journalScroll = useRef<number | undefined>(undefined)
+  const [fetchNext,setFetchNext]=useState<{id:string;revision:number}>()
+  const journalFile=useRef<SavedDocument|undefined>(undefined)
+  const [journalFocus,setJournalFocus]=useState<string>()
+  useEffect(()=>{
+    const onSaved=(e:Event)=>setSavedDocument((e as CustomEvent<SavedDocument>).detail)
+    window.addEventListener('logbook:image-saved',onSaved)
+    return ()=>window.removeEventListener('logbook:image-saved',onSaved)
+  },[])
+  const [page, setPage] = useState<'records' | 'characters' | 'journal' | 'settings'>('records')
   const [record, setRecord] = useState<SessionRecord>()
   const [tools, setTools] = useState<{ moduleId: string; recordId?: string; revision: number }>()
   const [readingPreset, updateReadingPreset] = useReadingOptions(snapshot.settings.filterPreset,
@@ -239,7 +264,8 @@ export function MobileApp({
   }
   /** 仅真正退出正文时产生一次定位提示；后续点击由外层捕获并清除。@returns 无返回值。 */
   function closeReader() {
-    setLastReadRecordId(record?.id)
+    setJournalFocus(undefined)
+    setLastReadRecordId(page === 'journal' ? undefined : record?.id)
     if (native?.backupStreamVersion === 1) {
       const retained = retainBodySelection(snapshot, deferredRef.current, new Set())
       if (retained.changed) {
@@ -249,6 +275,28 @@ export function MobileApp({
     }
     setRecord(undefined)
   }
+  function openJournal(cardId?: string, transfer = false) {
+    if (page === 'journal') {
+      if (record) closeReader()
+      return
+    }
+    journalReturn.current = page
+    journalScroll.current = undefined
+    setJournalCard(cardId)
+    setJournalTransfer(transfer)
+    setPage('journal')
+  }
+  function closeJournal() {
+    if (journalBusy || busyLock.current) return
+    setPage(journalReturn.current)
+  }
+  // 保留搜索、日历等档案上下文，查看正文后返回原来的位置。
+  useLayoutEffect(() => {
+    if (page === 'journal' && !record && journalScroll.current !== undefined) {
+      window.scrollTo(0, journalScroll.current)
+      journalScroll.current = undefined
+    }
+  }, [page, record])
   const [readerQuery, setReaderQuery] = useState('')
   const [moduleQueries, setModuleQueries] = useState<Record<string, string>>({})
   // 输入不读取正文；任何编辑都会撤销该模组的已提交搜索，重新输入原词也须再次提交。
@@ -306,7 +354,20 @@ export function MobileApp({
   const [editorToolbar, setEditorToolbar] = useState<HTMLDivElement | null>(null)
   const viewport = useVisibleViewport()
   const [selectedCharacter, setSelectedCharacter] = useState('')
-  const [savedDocument, setSavedDocument] = useState<SavedDocument>()
+  const [pickingImage, setPickingImage] = useState(false)
+  const [savedDocument, setSavedDocument] = useState<SavedDocument & {
+    receipt?: { files: SavedDocument[]; message: string }
+  }>()
+  const [choosingFile, setChoosingFile] = useState(false)
+  // Hold only the verified document references, never the body or its encoded bytes.
+  function showSavedFiles(files: SavedDocument[], message: string) {
+    setNotice('')
+    const last = files[files.length - 1]
+    if (last) setSavedDocument({ ...last, receipt: { files, message } })
+  }
+  function clearSavedFiles() {
+    setSavedDocument(current => current?.receipt ? undefined : current)
+  }
   const [savedInteraction, setSavedInteraction] = useState(0)
   const [savedFading, setSavedFading] = useState(false)
   useLayoutEffect(() => {
@@ -315,6 +376,7 @@ export function MobileApp({
   useEffect(() => {
     if (!savedDocument) return
     setSavedFading(false)
+    if (choosingFile) return
     const fade = setTimeout(() => setSavedFading(true), 3000)
     // Hiding this notice never removes the published file or its archive entry.
     // Identity guards prevent an older dismissal from hiding a newer save.
@@ -325,7 +387,7 @@ export function MobileApp({
       clearTimeout(fade)
       clearTimeout(dismiss)
     }
-  }, [savedDocument, savedInteraction])
+  }, [savedDocument, savedInteraction, choosingFile])
   const pdfController = useRef<AbortController | undefined>(undefined)
   const [pdfProgress, setPdfProgress] = useState<PdfProgress>()
   const [pdfCancelling, setPdfCancelling] = useState(false)
@@ -334,17 +396,19 @@ export function MobileApp({
   const [exportRequest, setExportRequest] = useState<{
     ids: string[]
     combined: boolean
-    filters: FilterPreset
+    quick?: boolean
   }>()
   const [tablePreviewLimit, setTablePreviewLimit] = useState({ names: 100, warnings: 100 })
   const [tablePreview, setTablePreview] = useState<
     | { data: TablePreview; revision: number; stream?: undefined }
     | {
-        data: Pick<TablePreview, 'updated' | 'names' | 'warnings'>
+        data: Pick<TablePreview, 'updated' | 'names' | 'warnings' | 'sheets'>
         revision: number
         stream: NativeTablePreview
       }
   >()
+  const tablePanel = usePreviewFocus(!!tablePreview, '[data-table-import-trigger]',busy,
+    ()=>void perform(discardTablePreview),!!confirmation)
   const [tableOffsets, setTableOffsets] = useState({ names: 0, warnings: 0 })
   const [tableImporting, setTableImporting] = useState(false)
   const tableAbort = useRef<AbortController | undefined>(undefined)
@@ -471,7 +535,7 @@ export function MobileApp({
         }
       }
     } else {
-      const prepared = await prepareInBackground(candidate)
+      const prepared = await prepareResponsiveEdit(candidate)
       validated = prepared.snapshot
       json = prepared.json
       setNotice('正在保存数据，请保持应用打开…')
@@ -502,6 +566,17 @@ export function MobileApp({
       if (!(await confirmOperation(description))) return
     }
     if (!native) throw new Error('本机数据尚未读取。')
+    // Older native clients rebuild moduleId only from moduleIds on deletion. In the rare
+    // legacy-only case use the existing complete, revision-checked transaction instead.
+    if (action.type === 'delete' && action.kind === 'module' &&
+        snapshot.characters.some(c => hasLegacyPrimary(c) && c.moduleId !== action.id)) {
+      const complete = await loadContent(snapshot.records.map(row => row.id))
+      const next = await applyAction(complete, action)
+      await commit(next)
+      setRecord(current => current && next.records.find(row => row.id === current.id))
+      setNotice('操作已保存。')
+      return
+    }
     const next = await applyAction(snapshot, action)
     const before = snapshot
     // 先展示待保存的列表位置，但不解锁第二次写入；安全提交失败必须回到原列表。
@@ -526,9 +601,9 @@ export function MobileApp({
     }
     setNotice(action.type === 'reorder' ? '排序已保存。' : '操作已保存。')
   }
-  async function probeIOS(ids: string[], onResult?: (record: SessionRecord) => void) {
+  async function probeIOS(ids: string[], onResult?: (record: SessionRecord) => void, control?: FetchControl) {
     if (!native) throw new Error('本机数据尚未读取。')
-    const { fetched, saved } = await stagedFetch(
+    const { fetched, saved, preserved } = await stagedFetch(
       port,
       snapshot,
       ids,
@@ -539,10 +614,11 @@ export function MobileApp({
         if (!onResult)
           setNotice(`正在检测：${completed}/${total}，成功 ${succeeded}，失败 ${failed}。整批尚未保存。`)
       },
-      { deferred: deferredRef.current, read: readBodies }
+      { deferred: deferredRef.current, read: readBodies },
+      control
     )
     if (saved) {
-      const updates = new Map(fetched.map((r) => [r.id, r]))
+      const updates = new Map(fetched.filter(r => !preserved.has(r.id)).map((r) => [r.id, r]))
       const deferred = new Set(deferredRef.current)
       for (const row of snapshot.records)
         if (row.rawContent !== undefined || row.manualContent !== undefined) deferred.add(row.id)
@@ -573,30 +649,54 @@ export function MobileApp({
       }
     }
     const failed = fetched.filter((r) => r.status !== 'valid').length
-    setNotice(`检测结果已保存：成功 ${fetched.length - failed}，失败 ${failed}。`)
+    const retained = preserved.size ? '，已保留 ' + preserved.size + ' 场原记录' : ''
+    const summary = '检测完成，成功 ' + (fetched.length - failed) + ' 场，失败 ' + failed + ' 场' + retained + '。'
+    if (failed && !onResult) setError(fetched.length === 1 ? fetched[0]?.lastError || summary : summary)
+    else setNotice(summary)
   }
   /** @param ids - 用户选定的场次；只获取在线目标。 @returns 获取全部结束后一次校验／事务提交，失败不发布未保存结果。 */
-  async function probe(ids: string[], onResult?: (record: SessionRecord) => void) {
-    if (Capacitor.getPlatform() === 'ios') return probeIOS(ids, onResult)
+  async function probe(ids: string[], onResult?: (record: SessionRecord) => void, options?: FetchControl) {
+    const control: FetchControl = {
+      ...options,
+      confirmMedia: async (name) => {
+        if (options?.signal?.aborted || !window.confirm('「' + name + '」新日志只有附件。要先备份旧版，再用附件替换本场正文吗？')) return false
+        await exportBackup(false)
+        return true
+      },
+      confirmDifference: async (name, warning) => {
+        if (!(await confirmOperation('「' + name + '」' + warning + ' 确认线上改稿无误后，可先将旧版完整备份到归档目录，再替换本场。继续吗？'))) return false
+        await exportBackup(false)
+        return true
+      }
+    }
+    checkFetchActive(control.signal)
+    if (Capacitor.getPlatform() === 'ios') return probeIOS(ids, onResult, control)
     const complete = await loadContent(snapshot.records.map((r) => r.id))
     const wanted = new Set(ids)
     const targets = complete.records.filter(
       (item) => wanted.has(item.id) && item.sourceType === 'online' && !item.manualContent
     )
     const fetched = await fetchRecords(port, targets, {
+      ...control,
       onResult,
       onProgress: ({ completed, total, succeeded, failed }) => {
         if (!onResult)
           setNotice(`正在获取正文：${completed}/${total}，成功 ${succeeded}，失败 ${failed}。尚未保存。`)
       }
     })
-    const updates = new Map(fetched.map((item, index) => [
-      item.id, item.status === 'valid'
-        ? reconcileLog(item, targets[index], complete.records.filter((row) => row.moduleId === item.moduleId))
-        : item
-    ]))
+    const updates = new Map<string,SessionRecord>()
+    fetched.forEach((item, index) => {
+      const old = targets[index]!
+      if (item.status === 'valid')
+        updates.set(item.id, reconcileLog(item, old, complete.records.filter((row) => row.moduleId === item.moduleId)))
+      else if (!old.rawContent?.messages.length) updates.set(item.id, item)
+    })
     const next = { ...complete, records: complete.records.map((item) => updates.get(item.id) ?? item) }
-    if (targets.length) await commit(next)
+    checkFetchActive(control.signal)
+    if (updates.size) {
+      control.onCommitting?.()
+      await commit(next)
+    }
     if (record) setRecord(next.records.find((r) => r.id === record.id))
     const failures = fetched.filter((r) => r.status !== 'valid').length
     const summary =
@@ -605,12 +705,19 @@ export function MobileApp({
     else setNotice(summary)
   }
   /** @param format - 确认的格式。 @returns 已校验文件发布后显示完成；PDF 逐页写私有暂存，取消/失败不发布当前文件。 */
-  async function exportSelected(format: ExportFormat) {
+  async function exportSelected(format: ExportFormat, patch: ExportPatch) {
     if (!exportRequest) return
+    clearSavedFiles()
+    if (exportRequest.quick && record && format === 'txt' && exportRequest.ids[0] === record.id) {
+      await exportText(record, exportPreset(readingPreset, record.moduleId, patch))
+      setExportRequest(undefined)
+      return
+    }
     const controller = format === 'pdf' ? new AbortController() : undefined
     pdfController.current = controller
     setPdfCancelling(false)
     if (controller) setPdfProgress({ stage: 'layout', completed: 0, total: 0 })
+    const savedFiles: SavedDocument[] = []
     let source: NativeExportSession | undefined
     try {
       // 详情页已经读过的一场直接复用；整批或尚未读取的正文留在后台，避免重复读一场反而变慢。
@@ -632,7 +739,6 @@ export function MobileApp({
             .filter((rows) => rows.length)
         : selected.map((r) => [r])
       const failed: string[] = []
-      let count = 0
       for (const [groupIndex, group] of groups.entries()) {
         checkPdfCancellation(controller?.signal)
         const available = group.filter(
@@ -645,6 +751,7 @@ export function MobileApp({
           // The browser validation adapter also implements the spool; only iOS keeps its full-file writer.
           if (controller && Capacitor.getPlatform() !== 'ios') staging = (await port.beginPdfArchive()).id
           const module = snapshot.modules.find((m) => m.id === available[0]!.moduleId)!
+          const filters = exportPreset(readingPreset, module.id, patch)
           let latest: PdfProgress = { stage: 'layout', completed: 0, total: 0 }
           const file =
             format === 'pdf'
@@ -654,7 +761,7 @@ export function MobileApp({
                     staging!,
                     module,
                     available,
-                    exportRequest.filters,
+                    filters,
                     exportRequest.combined,
                     controller!.signal,
                     (progress) => {
@@ -665,7 +772,7 @@ export function MobileApp({
                       ? await source.file(
                           module,
                           available,
-                          exportRequest.filters,
+                          filters,
                           'txt',
                           exportRequest.combined
                         )
@@ -674,7 +781,7 @@ export function MobileApp({
                 : await createExport(
                     module,
                     available,
-                    exportRequest.filters,
+                    filters,
                     format,
                     exportRequest.combined,
                     controller
@@ -691,11 +798,11 @@ export function MobileApp({
                       : undefined
                   )
               : source
-                ? await source.file(module, available, exportRequest.filters, format, exportRequest.combined)
+                ? await source.file(module, available, filters, format, exportRequest.combined)
                 : await exportInBackground(
                     module,
                     available,
-                    exportRequest.filters,
+                    filters,
                     format,
                     exportRequest.combined
                   )
@@ -704,8 +811,7 @@ export function MobileApp({
           const saved = staging
             ? await port.finishPdfArchive({ id: staging, name: file.name })
             : await saveGeneratedExport(port, file)
-          setSavedDocument(saved)
-          count++
+          savedFiles.push(saved)
         } catch (reason) {
           if (reason instanceof DOMException && reason.name === 'AbortError') throw reason
           failed.push(group[0]!.name + '：' + (reason instanceof Error ? reason.message : '导出失败'))
@@ -714,12 +820,19 @@ export function MobileApp({
         }
       }
       setExportRequest(undefined)
-      setNotice('导出完成：' + count + ' 个文件保存并回读校验。')
+      showSavedFiles(savedFiles, failed.length
+        ? '已保存 ' + savedFiles.length + ' 个文件，部分场次未导出。'
+        : '导出完成：' + savedFiles.length + ' 个文件保存并回读校验。')
       if (failed.length) setError(failed.join('；'))
     } catch (reason) {
-      if (!(reason instanceof DOMException && reason.name === 'AbortError')) throw reason
+      const cancelled = reason instanceof DOMException && reason.name === 'AbortError'
+      if (savedFiles.length) {
+        const prefix = cancelled ? '已取消 PDF 导出，' : '导出未全部完成，'
+        showSavedFiles(savedFiles, prefix + '已保留 ' + savedFiles.length + ' 个文件。')
+      }
+      if (!cancelled) throw reason
       setExportRequest(undefined)
-      setNotice('已取消 PDF 导出；当前文件未保存，已完成的文件保留。')
+      if (!savedFiles.length) setNotice('已取消 PDF 导出；当前文件未保存，已完成的文件保留。')
     } finally {
       try {
         if (source) await source.close()
@@ -731,6 +844,7 @@ export function MobileApp({
     }
   }
   async function exportTables(format: 'csv' | 'xlsx') {
+    clearSavedFiles()
     // 只读取手动场次正文；在线缓存无需为表格冷读，未加载正文不能当作空白导出。
     const loaded = await loadContent(
       snapshot.records.filter((record) => record.sourceType === 'manual').map((record) => record.id)
@@ -739,37 +853,33 @@ export function MobileApp({
       { ...loaded, records: [...loaded.records].sort((a, b) => a.order - b.order) },
       format
     )
-    setSavedDocument(
-      await port.writeArchive({ name: file.name, mime: file.mime, base64: encodeBase64(file.bytes) })
-    )
-    setNotice('记录表格已保存并回读校验：1 个文件。')
+    const saved = await port.writeArchive({ name: file.name, mime: file.mime, base64: encodeBase64(file.bytes) })
+    showSavedFiles([saved], '记录表格已保存并回读校验：1 个文件。')
   }
   /** 保存含手动正文列的空白模板，使用现有新建、回读和登记接口。@param format 模板格式。@returns 无返回值。 */
   async function exportTemplate(format: 'csv' | 'xlsx') {
+    clearSavedFiles()
     const bytes =
       format === 'csv'
         ? new TextEncoder().encode(buildTableImportTemplateCsv())
         : buildTableImportTemplateXlsx()
-    setSavedDocument(
-      await port.writeArchive({
-        name: 'COC跑团记录导入模板.' + format,
-        mime:
-          format === 'csv' ? 'text/csv' : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-        base64: encodeBase64(bytes)
-      })
-    )
-    setNotice('空白模板已保存并回读校验。')
+    const saved = await port.writeArchive({
+      name: 'COC跑团记录导入模板.' + format,
+      mime: format === 'csv' ? 'text/csv' : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      base64: encodeBase64(bytes)
+    })
+    showSavedFiles([saved], '空白模板已保存并回读校验。')
   }
   /** 保留原忙锁与错误反馈，同时将保存失败传回检测面板，避免显示检测完毕。@param ids 所选场次。@param onResult 内存结果回调。@returns 已保存时完成，失败时拒绝。 */
-  async function runBatchChecks(ids: string[], onResult: (record: SessionRecord) => void) {
+  async function runBatchChecks(ids: string[], onResult: (record: SessionRecord) => void, control?: FetchControl) {
     if (busyLock.current) throw new Error('当前操作尚未结束。')
     let failure: unknown
     await perform(async () => {
       try {
-        await probe(ids, onResult)
+        await probe(ids, onResult, control)
       } catch (error) {
         failure = error
-        throw error
+        if (!(error instanceof DOMException && error.name === 'AbortError')) throw error
       }
     })
     if (failure) throw failure
@@ -793,7 +903,7 @@ export function MobileApp({
         if (!selected.tableSource) throw new Error('未取得完整表格来源，请重新选择。')
         // 选择文件时不显示应用进度；快速完成不闪提示，慢操作保留轻量取消入口。
         progressTimer = setTimeout(() => setNotice('正在读取并校验表格，完成后可预览确认…'), 500)
-        const stream = await previewNativeTable(port, selected.tableSource, kind, controller.signal)
+        const stream = await previewNativeTable(port, selected.tableSource, kind, controller.signal, tableCacheNames(snapshot))
         if (nativeRef.current?.revision !== revision || stream.revision !== revision) {
           await port.cancelTableStage!({ id: stream.id })
           throw new Error('数据已变化，请重新选择表格。')
@@ -919,7 +1029,22 @@ export function MobileApp({
       setTablePreview(undefined)
       setNative((current) => current && { ...current, json: null, revision: result.revision })
       try {
-        await reload()
+        const overview = await port.getOverview()
+        await reload(Promise.resolve(overview))
+        if (overview.revision === result.revision && (tablePreview.stream.invalidated || !tablePreview.data.updated)) {
+          const changed = new Set(tablePreview.stream.invalidated)
+          const cached = new Map(snapshot.records
+            .filter((r) => !changed.has(r.id) && deferredRef.current.has(r.id) &&
+              (r.rawContent !== undefined || r.manualContent !== undefined))
+            .map((r) => [r.id, r]))
+          if (cached.size) {
+            setSnapshot((next) => ({...next, records: next.records.map((row) => {
+              const old = cached.get(row.id)
+              return old ? {...row, rawContent: old.rawContent, manualContent: old.manualContent} : row
+            })}))
+            replaceDeferred(new Set([...deferredRef.current].filter((id) => !cached.has(id))))
+          }
+        }
       } catch (error) {
         setNotice('表格已保存。')
         throw new Error(
@@ -937,6 +1062,12 @@ export function MobileApp({
         ? await confirmTableInBackground(tablePreview.data.lease!, tablePreview.revision, !!onTableTiming)
         : await prepareInBackground(tablePreview.data.next, !!onTableTiming)
       const preparedAt = started === undefined ? undefined : performance.now()
+      // Verify only the manual bodies targeted by this import. Unrelated
+      // deferred records never cross the bridge or enter the preview.
+      const written = new Set(prepared.snapshot.records.filter((r) => r.manualContent !== undefined).map((r) => r.id))
+      const wanted = [...written].filter((id) => deferredRef.current.has(id))
+      const original = wanted.length ? mergeRecordContent(snapshot, await readBodies(wanted), wanted) : snapshot
+      const restored = refreshedTableViews(restoreTableBodies(prepared.snapshot, original), written)
       if (nativeRef.current?.revision !== tablePreview.revision)
         throw new Error('数据已变化，请重新选择表格。')
       setNotice('正在保存新增场次和明确更新的手动正文…')
@@ -947,9 +1078,9 @@ export function MobileApp({
         ...(onTableTiming ? { measure: true } : {})
       })
       const receivedAt = started === undefined ? undefined : performance.now()
-      // 仅恢复界面已经缓存的正文；延迟正文仍留在原生库，绝不为确认导入读取整库。
+      replaceDeferred(new Set([...deferredRef.current].filter((id) => !written.has(id))))
       setSnapshot({
-        ...restoreTableBodies(prepared.snapshot, snapshot),
+        ...restored,
         exportedAt: result.exportedAt ?? prepared.snapshot.exportedAt
       })
       setNative((current) => current && { ...current, json: null, revision: result.revision })
@@ -1036,6 +1167,12 @@ export function MobileApp({
   const backHandler = useRef<() => void>(() => {})
   useNavigationGestures(() => backHandler.current(), requestHome)
   /** @returns 无返回值；回桌面仅后台化，不清除草稿；写入期间拒绝应用内退出。 */
+  useEffect(()=>{
+    if(!fetchNext||busy||editing||!native||busyLock.current)return
+    setFetchNext(undefined)
+    if(native.revision!==fetchNext.revision||!snapshot.records.some(r=>r.id===fetchNext.id)){setNotice('场次已变化，请从批量检测重新获取。');return}
+    void perform(()=>probe([fetchNext.id]))
+  },[fetchNext,editing,busy,native?.revision])
   function requestHome() {
     window.dispatchEvent(new Event('logbook-gesture-reset'))
     if (busyLock.current) {
@@ -1080,6 +1217,8 @@ export function MobileApp({
     else if (tablePreview) void perform(discardTablePreview)
     else if (editing) window.dispatchEvent(new Event('logbook-editor-back'))
     else if (record) closeReader()
+    else if (page === 'journal') closeJournal()
+    else if (page === 'characters' && pickingImage) setPickingImage(false)
     else if (selectedCharacter) setSelectedCharacter('')
     else if (page !== 'records') setPage('records')
     else if (Capacitor.getPlatform() === 'android') void CapacitorApp.minimizeApp()
@@ -1209,7 +1348,9 @@ export function MobileApp({
       await searchQueue.current
       if (searchCleanupFailure.current) throw searchCleanupFailure.current
       const current = await loadContent(snapshot.records.map((row) => row.id))
-      const saved = await commit(organizeRecords(current, moduleId, recordId, action))
+      const edited=organizeRecords(current,moduleId,recordId,action)
+      const saved = await commit(edited)
+      await recordChange(actionTitles[action.kind],current.records,saved.snapshot.records).catch(()=>setError('正文已保存，但无法记录撤销历史，请检查空间。'))
       if (record) setRecord(saved.snapshot.records.find((row) => row.id === record.id))
       // 连续修改团员时，只让本次保存所属的名册使用原生提交返回的新版本。
       if ((action.kind === 'rename' || action.kind === 'syncManualRoles') && tools) {
@@ -1226,7 +1367,7 @@ export function MobileApp({
   }
 
   /** 提交失败时保持编辑草稿；带整理数据的手动场次必须与其完整正文一同提交。 */
-  async function persistEdit(draft: Edit, format?: ManualFormat) {
+  async function persistEdit(draft: Edit, format?: ManualFormat, fetchAfter=false, names?:string[]) {
     if (!editing || busyLock.current) return
     busyLock.current = true
     setBusy(true)
@@ -1237,14 +1378,14 @@ export function MobileApp({
     const quiet =
       !previous ||
       draft.kind !== 'record' ||
-      (previous.sourceType === draft.value.sourceType && previous.link === draft.value.link)
+      sameRecordSource(previous,draft.value)
     setQuietSaving(quiet)
     setSaveStatus(quiet ? '保存中…' : '')
     if (!quiet) setNotice('正在保存变更…')
     try {
       if (nativeRef.current?.revision !== editing.revision) throw new Error('数据已变化，请重新打开场次。')
       if (draft.kind === 'record' && previous && hasLogEdits(previous) &&
-          (draft.value.sourceType !== previous.sourceType || draft.value.link !== previous.link)) {
+          !sameRecordSource(previous,draft.value)) {
         throw new Error('本场有本地修改。更换来源前，请先备份并在「正文整理」中恢复原始正文。')
       }
       if (draft.kind === 'record' && (
@@ -1259,12 +1400,13 @@ export function MobileApp({
           return
         }
         const complete = await loadContent(snapshot.records.map((row) => row.id))
-        await commit(await prepareStructuredEdit(complete, draft, format))
+        await commit(await prepareStructuredEdit(complete, draft, format, names))
         setNotice('')
       } else {
         const result = await saveEdit(port, snapshot, draft, editing.revision)
         setSnapshot(result.snapshot)
         setNative((current) => current && { ...current, json: result.json, revision: result.revision })
+        if(fetchAfter&&!previous&&draft.kind==='record'&&draft.value.sourceType==='online')setFetchNext({id:draft.value.id,revision:result.revision})
       }
       setEditing(undefined)
       setRecord(undefined)
@@ -1530,12 +1672,12 @@ export function MobileApp({
     if (!module) throw new Error('所属模组已不存在，请重新读取。')
     const exported = await exportInBackground(module, [target], filters, 'txt', false)
     const file = await saveGeneratedExport(port, exported)
-    setSavedDocument(file)
-    setNotice(`TXT 已保存并回读校验：${file.name}`)
+    showSavedFiles([file], 'TXT 已保存并回读校验。')
   }
   const titles = {
     records: '跑团记录汇总',
     characters: '角色卡',
+    journal: '跑团档案',
     settings: '数据与设置'
   }
   const atHome =
@@ -1554,6 +1696,7 @@ export function MobileApp({
       <div className="app-home-zone" data-navigation-zone="home" aria-hidden="true" />
       {batchCheck && (
         <BatchCheck
+          deferred={deferredRef.current}
           modules={snapshot.modules}
           records={snapshot.records}
           onClose={() => setBatchCheck(false)}
@@ -1588,37 +1731,58 @@ export function MobileApp({
           <img src="icon.png" alt="" />
           <strong>COC 跑团记录簿</strong>
         </div>
-        <span className="version">1.1.0</span>
+        <span className="version">1.3.0</span>
       </header>
       <main
         className={page === 'settings' && !editing ? 'settings-page' : undefined}
         aria-hidden={confirmation ? true : undefined}
       >
         {savedDocument && (
+          <ImageNotice docked={!!savedDocument.receipt || /\.png$/i.test(savedDocument.name)}>
           <section
-            className={`panel recent-saved${savedFading ? ' is-fading' : ''}`}
+            className={`panel recent-saved${savedFading ? ' is-fading' : ''}${/\.png$/i.test(savedDocument.name) ? ' recent-image recent-docked' : savedDocument.receipt ? ' recent-export recent-docked' : ''}`}
             onClickCapture={() => {
               setSavedFading(false)
               setSavedInteraction((value) => value + 1)
             }}
           >
             <div className="recent-saved-title">
-              <p>最近保存：{savedDocument.name}</p>
+              <p>
+                {savedDocument.receipt && <strong role="status">{savedDocument.receipt.message}</strong>}
+                {(!savedDocument.receipt || savedDocument.receipt.files.length === 1) && <>最近保存：{savedDocument.name}</>}
+                {/-角色卡(?:[ (（_-].*)?\.png$/i.test(savedDocument.name) &&
+                  <small className="muted">含背景详情与经历，分享前请核对。</small>}
+              </p>
               <RemoveButton label="关闭最近保存" onClick={() => setSavedDocument(undefined)} />
             </div>
+            {savedDocument.receipt && savedDocument.receipt.files.length > 1 && (
+              <SelectField
+                label="最近保存：选择文件"
+                value={savedDocument.uri}
+                disabled={busy}
+                onOpenChange={setChoosingFile}
+                options={savedDocument.receipt.files.map(file => ({ value: file.uri, label: file.name }))}
+                onChange={(uri) => {
+                  const receipt = savedDocument.receipt
+                  const file = receipt?.files.find(item => item.uri === uri)
+                  if (file) setSavedDocument({ ...file, receipt })
+                }}
+              />
+            )}
             <button
               disabled={busy}
               onClick={() => void perform(() => port.openDocument({ uri: savedDocument.uri }))}
             >
-              打开文件
+              {/\.png$/i.test(savedDocument.name) ? '查看长图' : '打开文件'}
             </button>
             <button
               disabled={busy}
               onClick={() => void perform(() => port.shareDocument({ uri: savedDocument.uri }))}
             >
-              分享文件
+              {/\.png$/i.test(savedDocument.name) ? '分享长图' : '分享文件'}
             </button>
           </section>
+          </ImageNotice>
         )}
         {!native ? (
           <section className="panel">
@@ -1640,7 +1804,7 @@ export function MobileApp({
         ) : (
           <>
             <div className="page-heading">
-              {process.env.NODE_ENV === 'development' && testBackup && !editing && !record && (
+              {process.env.NODE_ENV === 'development' && testBackup && !editing && !record && page !== 'journal' && (
                 <section className="panel sample-help">
                   <h2>公开搜索测试数据</h2>
                   <p>
@@ -1666,6 +1830,82 @@ export function MobileApp({
                 </span>
               )}
             </div>
+            {page === 'journal' && (
+              <JournalPanel
+                suspended={!!record || !!editing}
+                initialCard={journalCard}
+                initialTransfer={journalTransfer}
+                onBusyChange={setJournalBusy}
+                library={snapshot}
+                filters={readingPreset}
+                image={saveTextImage}
+                close={closeJournal}
+                load={async (ids) => {
+                  const wanted = new Set(ids),
+                    deferred = ids.filter((id) => deferredRef.current.has(id))
+                  const base = deferred.length
+                    ? mergeRecordContent(snapshot, await readBodies(deferred), deferred)
+                    : snapshot
+                  return base.records.filter((r) => wanted.has(r.id))
+                }}
+                read={async (id, msg) => {
+                  journalScroll.current = window.scrollY
+                  const data = await loadContent([id])
+                  setJournalFocus(msg)
+                  setReaderQuery('')
+                  setRecord(data.records.find((r) => r.id === id))
+                  setNotice('')
+                }}
+                share={async () => {
+                  if (!journalFile.current) throw new Error('请先导出文件。')
+                  return shareJournal(port, journalFile.current)
+                }}
+                send={async (json) => {
+                  const doc = await saveGeneratedExport(
+                    port,
+                    {
+                      name: 'COC-Journal-' + Date.now() + '.json',
+                      mime: 'application/json',
+                      bytes: new TextEncoder().encode(json)
+                    },
+                    'backup'
+                  )
+                  journalFile.current = doc
+                  setSavedDocument(doc)
+                  return '合并文件已保存在归档目录 · ' + doc.name
+                }}
+                receive={async () => {
+                  const file = await port.openBackup({ kind: 'backup', stream: false })
+                  if (file.cancelled) return
+                  if (!file.base64) throw new Error('没有读取到文件，请选择本机的合并文件。')
+                  return new TextDecoder('utf-8', { fatal: true }).decode(decodeBase64(file.base64))
+                }}
+                commit={async (pack, keys, expected) => {
+                  if (
+                    busyLock.current ||
+                    autoBackupLock.current ||
+                    nativeRef.current?.revision !== native.revision
+                  )
+                    throw new Error('本机数据已变化，请重新打开档案。')
+                  busyLock.current = true
+                  setBusy(true)
+                  try {
+                    searchAbort.current?.abort()
+                    await searchQueue.current
+                    if (searchCleanupFailure.current) throw searchCleanupFailure.current
+                    const current = await loadContent(snapshot.records.map((r) => r.id))
+                    if (revisions(current) !== expected) throw new Error('本机数据已变化，请重新打开档案。')
+                    const next = mergeLibrary(current, pack, keys)
+                    await port.automaticBackup({ expectedRevision: native.revision })
+                    await commit({ ...current, ...next })
+                  } finally {
+                    setNotice('')
+                    busyLock.current = false
+                    setBusy(false)
+                  }
+                }}
+              />
+            )}
             {editing ? (
               <Editor
                 toolbarTarget={editorToolbar}
@@ -1679,9 +1919,10 @@ export function MobileApp({
               />
             ) : (
               <>
-                {page === 'records' &&
+                {(page === 'records' || (page === 'journal' && record)) &&
                   (record ? (
                     <LogReader
+                      focusMessageId={journalFocus}
                       key={record.id}
                       record={record}
                       initialQuery={readerQuery}
@@ -1698,9 +1939,9 @@ export function MobileApp({
                       onDelete={() =>
                         void perform(() => act({ type: 'delete', kind: 'record', id: record.id }))
                       }
-                      onExport={(filters) => void perform(() => exportText(record, filters))}
-                      onExportMore={(filters) =>
-                        setExportRequest({ ids: [record.id], combined: false, filters })
+                      onExport={() => setExportRequest({ ids: [record.id], combined: false, quick:true })}
+                      onExportMore={() =>
+                        setExportRequest({ ids: [record.id], combined: false })
                       }
                     />
                   ) : (
@@ -1719,7 +1960,7 @@ export function MobileApp({
                       onAction={(action) => void perform(() => act(action))}
                       onFetch={(ids) => void perform(() => probe(ids))}
                       onExport={(ids, combined) =>
-                        setExportRequest({ ids, combined, filters: readingPreset })
+                        setExportRequest({ ids, combined })
                       }
                       busy={busy}
                       onEditModule={(value) => startEdit({ kind: 'module', value })}
@@ -1747,6 +1988,7 @@ export function MobileApp({
                           })
                       }}
                       onRead={(value, query = '') => {
+                        setJournalFocus(undefined)
                         if (deferredRef.current.has(value.id)) {
                           void perform(async () => {
                             const loaded = await loadContent([value.id])
@@ -1769,6 +2011,10 @@ export function MobileApp({
                     characters={snapshot.characters}
                     modules={snapshot.modules}
                     selected={selectedCharacter}
+                    pickingImage={pickingImage}
+                    onPickImage={setPickingImage}
+                    largeType={displaySize.size > 1}
+                    onShowLife={openJournal}
                     onSelect={setSelectedCharacter}
                     onImport={() => void perform(importCoc7)}
                     onDelete={(id) => void perform(() => act({ type: 'delete', kind: 'character', id }))}
@@ -1806,6 +2052,7 @@ export function MobileApp({
                     onImport={() => void perform(chooseBackup)}
                     onBackup={() => void perform(exportBackup)}
                     onZipBackup={() => void perform(() => exportBackup(true))}
+                    onArchiveExport={() => openJournal(undefined, true)}
                     onTheme={(theme) => void persistSettings({ theme })}
                     onSettings={(settings) => void persistSettings(settings)}
                     onAutoBackup={() => void runAutoBackup(true)}
@@ -1889,22 +2136,25 @@ export function MobileApp({
           )}
         </div>
         <nav className="bottom-nav" aria-label="主导航" hidden={!!editing}>
-          {(['records', 'characters', 'settings'] as const).map((tab) => (
+          {(['records', 'characters', 'journal', 'settings'] as const).map((tab) => (
             <button
               key={tab}
-              disabled={!!editing || !native?.archive.valid}
+              disabled={!!editing || journalBusy || !native?.archive.valid}
               aria-current={page === tab ? 'page' : undefined}
               className={page === tab ? 'active' : ''}
               onClick={() => {
-                setPage(tab)
+                if (tab === 'journal') openJournal()
+                else setPage(tab)
+                setJournalFocus(undefined)
                 setRecord(undefined)
+                setPickingImage(false)
                 setSelectedCharacter('')
               }}
             >
               <span className="nav-icon">
                 <NavIcon page={tab} />
               </span>
-              {tab === 'records' ? '跑团记录' : tab === 'characters' ? '角色卡' : '数据与设置'}
+              {tab === 'records' ? '跑团记录' : titles[tab]}
             </button>
           ))}
         </nav>
@@ -1923,6 +2173,8 @@ export function MobileApp({
       )}
       {exportRequest && (
         <ExportDialog
+          global={readingPreset}
+          modules={snapshot.records.filter(row => exportRequest.ids.includes(row.id)).map(row => row.moduleId)}
           error={error}
           progress={pdfProgress}
           cancelling={pdfCancelling}
@@ -1938,16 +2190,25 @@ export function MobileApp({
           combined={exportRequest.combined}
           busy={busy}
           onClose={() => setExportRequest(undefined)}
-          onExport={(format) => void perform(() => exportSelected(format))}
+          onExport={(format, patch) => void perform(() => exportSelected(format, patch))}
         />
       )}
       {tablePreview && (
         <div className="modal-backdrop">
-          <section className="restore-dialog panel" role="dialog" aria-modal="true" aria-label="表格导入预览">
+          <section ref={tablePanel} tabIndex={-1} className="restore-dialog panel" role="dialog" aria-modal="true" aria-hidden={confirmation ? true : undefined} aria-label="表格导入预览">
             <h2>表格导入预览</h2>
             {busy && <SystemMessage kind="progress" message={notice || '正在添加表格数据…'} />}
             {error && <SystemMessage kind="error" message={error} />}
             <div className="dialog-body">
+              {tablePreview.data.updated > 0 && (
+                <p>保存前将复核同名场次。若替换正文会覆盖本地改稿，将停止整次导入，保留原文。</p>
+              )}
+              {tablePreview.data.sheets?.map((sheet) => (
+                <p key={sheet.sheet}>{sheet.sheet} · {sheet.hasHeader ? sheet.candidates + ' 行数据' : '未识别到表头'}
+                  ，说明 {sheet.notes}，空行 {sheet.blanks}
+                  {sheet.beforeHeader ? '，表头前或未识别 ' + sheet.beforeHeader + ' 行' : ''}
+                </p>
+              ))}
               {tablePreview.stream ? (
                 <TableStreamList
                   preview={tablePreview.stream}

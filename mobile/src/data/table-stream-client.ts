@@ -151,7 +151,8 @@ export async function previewNativeTable(
   port: TableStreamPort,
   source: NativeTableSource,
   kind: 'records' | 'characters',
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  cachedNames?: Array<[string, string, string]>
 ): Promise<NativeTablePreview> {
   try {
     const device = required(port)
@@ -174,6 +175,7 @@ export async function previewNativeTable(
         format: source.format,
         kind,
         recordsKernel: kind === 'records' && source.format === 'xlsx' ? source.recordsKernel : undefined,
+        cachedNames: kind === 'records' ? cachedNames : undefined,
         maximumStageBytes: source.maximumStageBytes
       },
       device,
@@ -199,6 +201,12 @@ export async function previewNativeTable(
       [...preview.names, ...preview.warnings].some((x) => typeof x !== 'string')
     )
       throw new Error('表格预览证明不一致，不能确认。')
+    if (result.sheets) {
+      if (result.sheets.reduce((sum, sheet) => sum + sheet.candidates, 0) !== result.candidates ||
+          result.candidates !== preview.added + preview.updated + preview.skipped)
+        throw new Error('表格预览行数与提交候选不一致，不能确认。')
+      return { ...preview, sheets: result.sheets, invalidated: result.invalidated }
+    }
     return preview
   } catch (error) {
     try {

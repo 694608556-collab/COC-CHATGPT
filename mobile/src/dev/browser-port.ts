@@ -8,7 +8,8 @@ import { DEFAULT_FILTER_PRESET } from '../../../src/shared/types'
 import { applyAction } from '../data/actions'
 import { checkJsonInBackground, encodeInBackground } from '../data/background'
 import { validateSettings } from '../data/settings'
-import { applyEdit } from '../data/edit'
+import { applyEdit, type Edit } from '../data/edit'
+import type { MobileSnapshot } from '../data/types'
 import { backupExportName, nextExportName } from '../../../src/shared/export-filenames'
 
 export interface BrowserDocument extends SavedDocument {
@@ -22,6 +23,19 @@ const initial: NativeState = {
   json: null,
   revision: 0,
   archive: { uri: '', label: '尚未选择', valid: false }
+}
+
+/** 同原生存储。界面已给新实体分配创建时间，再次校验时保留它；已有实体沿用库内时间。 */
+async function preparePortEdit(current: MobileSnapshot, edit: Edit) {
+  const { id, createdAt, updatedAt } = edit.value
+  if (typeof createdAt !== 'string' || typeof updatedAt !== 'string') throw new Error('实体时间字段无效。')
+  const key = edit.kind === 'module' ? 'modules' : edit.kind === 'record' ? 'records' : 'characters'
+  const original = current[key].find((row) => row.id === id)
+  const next = await applyEdit(current, edit)
+  const saved = next[key].find((row) => row.id === id)
+  if (!saved) throw new Error('已校验的实体缺失。')
+  saved.createdAt = original?.createdAt ?? createdAt
+  return next
 }
 
 /** Development-only system boundary. Never imported by the APK entry point. */
@@ -285,7 +299,7 @@ export function createBrowserPort(name = 'coc-logbook-browser-dev-v1') {
       const before = await readState()
       if (!before.archive.valid || before.revision !== expectedRevision)
         throw new Error('数据或测试存储已变化，请重新读取。')
-      const next = await applyEdit(
+      const next = await preparePortEdit(
         before.json
           ? JSON.parse(before.json)
           : {
@@ -338,7 +352,7 @@ export function createBrowserPort(name = 'coc-logbook-browser-dev-v1') {
             settings: { theme: 'light', filterPreset: DEFAULT_FILTER_PRESET },
             exportedAt: new Date().toISOString()
           }
-      const next = await applyEdit(current, { kind: 'module', value })
+      const next = await preparePortEdit(current, { kind: 'module', value, fromCleanDraft: true })
       const db = await database
       await new Promise<void>((resolve, reject) => {
         const tx = db.transaction('state', 'readwrite'),
@@ -397,7 +411,14 @@ export function createBrowserPort(name = 'coc-logbook-browser-dev-v1') {
     },
     async fetchLog({ url }) {
       const endpoint = new URL(url)
-      if (endpoint.origin !== 'https://dice-api.weizaima.com' || endpoint.pathname !== '/dice/api/load_data')
+      if (
+        endpoint.username ||
+        endpoint.password ||
+        ![
+          'https://dice-api.weizaima.com/dice/api/load_data',
+          'https://log-api.dice.zone/api/dice/load_data'
+        ].includes(endpoint.origin + endpoint.pathname)
+      )
         throw new Error('不支持此日志地址。')
       const response = await fetch('/_logbook/sea?url=' + encodeURIComponent(url))
       if (!response.ok) throw new Error('日志连接失败。')
@@ -407,9 +428,18 @@ export function createBrowserPort(name = 'coc-logbook-browser-dev-v1') {
       const before = await readState()
       const source = before.json
       if (json !== undefined && json !== source) throw new Error('数据已变化，本次自动备份未执行。')
-      if (!source || !before.archive.valid || before.revision !== expectedRevision)
+      if (!before.archive.valid || !before.archive.uri || before.revision !== expectedRevision ||
+          (source === null ? before.revision !== 0 : !source))
         throw new Error('数据已变化，本次自动备份未执行。')
-      const snapshot = (await previewBackup(new TextEncoder().encode(source))).snapshot
+      // A newly authorized library has no JSON until its first successful write.
+      // Back up the actual empty state without initializing or advancing that library.
+      const backupSource = source ?? JSON.stringify({
+        schemaVersion: 2,
+        exportedAt: new Date().toISOString(),
+        modules: [], records: [], characters: [],
+        settings: { theme: 'light', filterPreset: DEFAULT_FILTER_PRESET }
+      })
+      const snapshot = (await previewBackup(new TextEncoder().encode(backupSource))).snapshot
       const startedAt = Date.now()
       const file = {
         ...(await document(
@@ -430,7 +460,10 @@ export function createBrowserPort(name = 'coc-logbook-browser-dev-v1') {
         const documents = tx.objectStore('documents')
         const current = states.get('current')
         current.onsuccess = () => {
-          if (!current.result?.archive.valid || current.result.archive.uri !== before.archive.uri) {
+          // A regular snapshot keeps its original revision while edits proceed.
+          // A synthetic empty snapshot is valid only while the store is still new.
+          if (!current.result?.archive.valid || current.result.archive.uri !== before.archive.uri ||
+              (source === null && (current.result.revision !== 0 || current.result.json !== null))) {
             failure = new Error('数据或目录已变化，本次自动备份未执行。')
             tx.abort()
             return

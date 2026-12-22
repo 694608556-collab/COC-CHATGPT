@@ -191,10 +191,40 @@ enum LogbookBackupJSON {
         let fields = try members(data, selected: ["rawContent", "manualContent"])
         return "{" + fields.keys.sorted().map { "\"" + $0 + "\":" + String(decoding: fields[$0]!, as: UTF8.self) }.joined(separator: ",") + "}"
     }
+    /// Preserve opaque/empty historical payloads byte-for-byte. A non-empty
+    /// generated parse is disposable only if it reconstructs the stored source.
     static func replacingManual(_ data: Data, manual: String) throws -> String {
-        let raw = try members(data, selected: ["rawContent"])["rawContent"]
+        let fields = try members(data, selected: ["rawContent", "manualContent"])
         let patch = try logbookText(["manualContent": manual])
-        guard let raw else { return patch }
+        guard let raw = fields["rawContent"] else { return patch }
+        let old = try fields["manualContent"].flatMap {
+            try JSONSerialization.jsonObject(with: $0, options: [.fragmentsAllowed]) as? String
+        }
+        if let old, old.utf8.elementsEqual(manual.utf8) { return String(decoding: data, as: UTF8.self) }
+        let metadata = try members(raw, selected: ["messages", "parserVersion"])
+        if let records = metadata["messages"] {
+            let conflict = LogbookFailure("同名场次有本地编辑或无法核对的整理稿。已保留原文，请先备份并在正文整理中核对。")
+            guard let entries = try JSONSerialization.jsonObject(with: records) as? [LogbookJSON] else { throw conflict }
+            if !entries.isEmpty {
+                guard let old, metadata["parserVersion"] == Data("2".utf8) else { throw conflict }
+                var remaining = old.utf8[...]
+                for entry in entries {
+                    guard let source = entry["raw"] as? LogbookJSON,
+                          source["__logbook110"] == nil, entry["type"] as? String != "logbook-deleted",
+                          let format = source["manualFormat"] as? String, ["plain", "organized", "qq"].contains(format),
+                          let text = entry["text"] as? String, let separator = source["separator"] as? String else { throw conflict }
+                    let prefix = source["before"] as? String ?? ""
+                    if let name = entry["displayName"] as? String, !name.isEmpty, name != "未署名", name != "未知发言者",
+                       !prefix.contains(name) { throw conflict }
+                    for part in [prefix, text, separator] {
+                        guard remaining.starts(with: part.utf8) else { throw conflict }
+                        remaining = remaining.dropFirst(part.utf8.count)
+                    }
+                }
+                guard remaining.isEmpty else { throw conflict }
+                return patch
+            }
+        }
         return "{\"rawContent\":" + String(decoding: raw, as: UTF8.self) + "," + String(patch.dropFirst())
     }
     static func singleRecord(_ data: Data) throws -> Data {

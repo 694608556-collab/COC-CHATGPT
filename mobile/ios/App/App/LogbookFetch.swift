@@ -28,12 +28,14 @@ final class LogbookFetch: NSObject, URLSessionDataDelegate {
         self.makeSession = makeSession
         super.init()
     }
-    private func trusted(_ url: URL) -> Bool {
+    private func trusted(_ url: URL, origin: URL?) -> Bool {
         guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return false }
-        return components.scheme == "https" && ["dice-api.weizaima.com", "log.weizaima.com"].contains(components.host ?? "") && components.user == nil && components.password == nil && components.port == nil
+        guard let source = origin?.host, ["dice-api.weizaima.com", "log-api.dice.zone"].contains(source) else { return false }
+        let site = source == "log-api.dice.zone" ? "log.dice.zone" : "log.weizaima.com"
+        return components.scheme == "https" && [source, site].contains(components.host ?? "") && components.user == nil && components.password == nil && components.port == nil
     }
     func start(_ url: URL, completion: @escaping (Result<LogbookJSON, Error>) -> Void) {
-        guard trusted(url), url.host == "dice-api.weizaima.com", url.path == "/dice/api/load_data" else { completion(.failure(LogbookFailure("不支持此日志请求。"))); return }
+        guard trusted(url, origin: url), url.path == (url.host == "log-api.dice.zone" ? "/api/dice/load_data" : "/dice/api/load_data") else { completion(.failure(LogbookFailure("不支持此日志请求。"))); return }
         lock.lock()
         guard !closed else { lock.unlock(); completion(.failure(LogbookFailure("日志请求通道已关闭。"))); return }
         guard pending.count < 12 else { lock.unlock(); completion(.failure(LogbookFailure("日志请求队列已满。"))); return }
@@ -88,14 +90,14 @@ final class LogbookFetch: NSObject, URLSessionDataDelegate {
         lock.lock()
         guard let state = pending[task.taskIdentifier] else { lock.unlock(); completionHandler(nil); return }
         state.redirects += 1
-        let allowed = state.redirects <= 3 && request.url.map(trusted) == true
+        let allowed = state.redirects <= 3 && request.url.map({ trusted($0, origin: task.originalRequest?.url) }) == true
         lock.unlock()
         if allowed { completionHandler(request) }
         else { completionHandler(nil); fail(task, "拒绝不受信任或过多的日志跳转。") }
     }
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse, completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
         guard let response = response as? HTTPURLResponse,
-              let url = response.url, trusted(url) else {
+              let url = response.url, trusted(url, origin: dataTask.originalRequest?.url) else {
             completionHandler(.cancel); fail(dataTask, "日志响应或来源无效。"); return
         }
         lock.lock()

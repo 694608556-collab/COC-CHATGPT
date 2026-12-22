@@ -20,4 +20,7 @@ it('iOS 首次配置可显式选择本机归档，保留系统选择入口并说
   expect(html).toContain('选择并确认保存位置')
   expect(html).toContain('卸载应用会删除该位置')
   expect(html).not.toContain('iCloud')
+  expect(html).not.toContain('iPhone')
+  expect(html).toContain('“文件”')
+  expect(html).toContain('COC 跑团记录簿 → 归档')
 })

@@ -139,6 +139,11 @@ test('模拟可见区域缩小和偏移时姓名菜单及保存栏避让，候�
       width: innerWidth,
       height: innerHeight
     })
+    // Mobile WebKit reads a pre-layout width of 980 before the viewport meta tag takes effect.
+    window.addEventListener('DOMContentLoaded', () => {
+      Object.assign(probe, { width: innerWidth, height: innerHeight })
+      probe.dispatchEvent(new Event('resize'))
+    }, { once: true })
     Object.defineProperty(window, 'visualViewport', { configurable: true, value: probe })
   })
   const sample = await ready(page)
@@ -163,6 +168,8 @@ test('模拟可见区域缩小和偏移时姓名菜单及保存栏避让，候�
     )
     .toBe(420)
   const toolbar = (await page.locator('.editor-actions').boundingBox())!
+  expect(toolbar.x).toBeGreaterThanOrEqual(0)
+  expect(toolbar.x + toolbar.width).toBeLessThanOrEqual(await page.evaluate(() => innerWidth))
   await expect(menu).toBeVisible()
   await expect
     .poll(async () => (await menu.boundingBox())!.y + (await menu.boundingBox())!.height)

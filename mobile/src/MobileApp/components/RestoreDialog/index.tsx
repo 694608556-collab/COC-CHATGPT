@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { usePreviewFocus } from '../usePreviewFocus'
 import type { ImportPreview } from '../../../data/types'
 import type { LeasedBackupPreview } from '../../../data/backup-stream-native'
 import { SystemMessage } from '../SystemMessage'
@@ -20,11 +21,14 @@ export function RestoreDialog(props: {
   onConfirm(restoreSettings: boolean): void
 }) {
   const [settings, setSettings] = useState(false)
+  const panel = usePreviewFocus(true, '[data-restore-trigger]',props.busy,props.onCancel)
   const snapshot = props.preview.snapshot
   return (
     <div className="modal-backdrop">
       <section
         className="restore-dialog panel"
+        ref={panel}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-labelledby="restore-title"

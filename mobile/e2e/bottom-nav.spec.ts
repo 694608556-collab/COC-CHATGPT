@@ -9,11 +9,11 @@ test('底部栏上下留白一致约 69px，点击高度足够且不被上滑条
   const nav = page.getByRole('navigation', { name: '主导航' })
   for (const width of [280, 320, 360, 393, 412, 430, 600, 840]) {
     await page.setViewportSize({ width, height: 915 })
-    await expect(nav.getByRole('button')).toHaveCount(3)
+    await expect(nav.getByRole('button')).toHaveCount(4)
     const navBox = (await nav.boundingBox())!
     expect(navBox.height).toBeGreaterThanOrEqual(68)
     expect(navBox.height).toBeLessThanOrEqual(70)
-    for (const name of ['跑团记录', '角色卡', '数据与设置']) {
+    for (const name of ['跑团记录', '角色卡', '跑团档案', '数据与设置']) {
       const button = nav.getByRole('button', { name, exact: true })
       await button.click()
       await expect(button).toHaveAttribute('aria-current', 'page')
@@ -22,6 +22,7 @@ test('底部栏上下留白一致约 69px，点击高度足够且不被上滑条
       expect(
         Math.abs(box.y - navBox.y - 1 - (navBox.y + navBox.height - box.y - box.height))
       ).toBeLessThanOrEqual(1)
+      expect(await button.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
       expect(box.x).toBeGreaterThanOrEqual(0)
       expect(box.x + box.width).toBeLessThanOrEqual(width)
       expect(

@@ -3,6 +3,10 @@ import { unzipSync, zipSync, strFromU8, strToU8 } from 'fflate'
 import { applyLogFilters } from '../../../src/shared/log-filter'
 import type { ModuleRecord, SessionRecord, NormalizedLog, FilterPreset } from '../../../src/shared/types'
 
+export function sessionHeading(record: Pick<SessionRecord, 'name' | 'playDate'>): string {
+  return record.name + (record.playDate ? ' · ' + record.playDate : '')
+}
+
 /** 由现有 DOCX 库生成的五种段落模板，不手写样式、关系或 Word 文档默认设置。 */
 interface DocxTemplate {
   /** 原库生成的完整 ZIP 部件，当前文件仅替换正文 XML。 */
@@ -99,7 +103,7 @@ export async function createTextDocx(
     for (const pair of module.pairs) add(0, 'PC：' + pair.pc + ' PL：' + pair.pl)
   }
   for (const [index, session] of sessions.entries()) {
-    add(combined && index === 0 ? 4 : 3, session.record.name)
+    add(combined && index === 0 ? 4 : 3, sessionHeading(session.record))
     for (const message of applyLogFilters(session.log, filters)) {
       if (message.header) add(1, message.header)
       for (const line of message.text.replace(/\r\n?/g, '\n').split('\n')) add(0, line)

@@ -2,6 +2,42 @@ import Foundation
 import CoreFoundation
 
 enum LogbookValidation {
+    // URLSearchParams uses form decoding (a literal plus represents a space).
+    // Ignore display spelling and the read credential when matching cached bodies.
+    static func seaIdentity(_ link: String?) -> String? {
+        guard let link,
+              let url = URLComponents(string: link.trimmingCharacters(in: .whitespacesAndNewlines)),
+              let scheme = url.scheme?.lowercased(), ["https", "http"].contains(scheme),
+              let host = url.host?.lowercased(), ["log.weizaima.com", "log.dice.zone"].contains(host),
+              url.user == nil, url.password == nil,
+              url.port == nil || url.port == (scheme == "https" ? 443 : 80),
+              let query = url.percentEncodedQuery else { return nil }
+        func decode(_ piece: Substring) -> String? {
+            String(piece).replacingOccurrences(of: "+", with: " ").removingPercentEncoding
+        }
+        for field in query.split(separator: "&") {
+            let pair = field.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+            guard let name = pair.first, decode(name) == "key" else { continue }
+            guard pair.count == 2,
+                  let key = decode(pair[1])?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !key.isEmpty else { return nil }
+            return host + "/" + key
+        }
+        return nil
+    }
+    static func sameSeaLog(_ a: String?, _ b: String?) -> Bool {
+        guard let a, let b else { return false }
+        if a.utf8.elementsEqual(b.utf8) { return true }
+        guard let lhs = seaIdentity(a), let rhs = seaIdentity(b) else { return false }
+        return lhs.utf8.elementsEqual(rhs.utf8)
+    }
+    static func sameRecordSource(_ a: LogbookJSON, _ b: LogbookJSON) -> Bool {
+        guard let kind = a["sourceType"] as? String, kind == b["sourceType"] as? String else { return false }
+        let left = a["link"] as? String, right = b["link"] as? String
+        if left == nil && right == nil { return true }
+        return kind == "online" ? sameSeaLog(left, right) : left == right
+    }
+
     static func fail(_ message: String = "数据字段不完整或类型不合法。") throws -> Never { throw LogbookFailure(message) }
     static func shape(_ value: LogbookJSON, _ required: String, _ optional: String = "") throws {
         let needed = Set(required.split(separator: ",").map(String.init))
@@ -79,7 +115,7 @@ enum LogbookValidation {
                 for image in try objects(message["images"]) { try shape(image, "url", "alt"); try strings(image, "url,alt") }
             }
             if value["sourceType"] as? String == "online" {
-                for url in [value["cacheSourceUrl"], raw["sourceUrl"]].compactMap({ $0 as? String }) where !url.isEmpty { guard url == value["link"] as? String else { try fail("正文来源与场次链接不一致。") } }
+                for url in [value["cacheSourceUrl"], raw["sourceUrl"]].compactMap({ $0 as? String }) where !url.isEmpty { guard sameSeaLog(url, value["link"] as? String) else { try fail("正文来源与场次链接不一致。") } }
             }
         }
     }

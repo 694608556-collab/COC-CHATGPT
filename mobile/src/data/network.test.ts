@@ -18,11 +18,16 @@ describe('海豹联网数据契约', () => {
         return { status: 200, url, text: JSON.stringify(payload) }
       }
     } satisfies Pick<LogbookPort, 'fetchLog'>
-    const next = await fetchRecord(port, {
-      ...(await record()),
-      playDate: '2020-01-01',
-      dateSource: 'manual'
+    const existing = { ...(await record()), playDate:'2020-01-01', dateSource:'manual' as const }
+    // A valid compressed replacement with a different sentence still requires consent.
+    const refused = await fetchRecord(port,existing)
+    expect(refused.status).toBe('fetch_failed')
+    expect(refused.rawContent).toEqual(existing.rawContent)
+    const next = await fetchRecord(port,existing,undefined,async(_name,detail)=>{
+      expect(detail).toContain('第 1 条')
+      return true
     })
+    expect(next.status).toBe('valid')
     expect(next.rawContent?.messages[0]?.text).toBe('网络正文')
     expect(next.playDate).toBe('2020-01-01')
     expect(next.rawContent?.responseHash).toHaveLength(64)

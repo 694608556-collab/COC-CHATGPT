@@ -1,3 +1,4 @@
+import { sameSeaLog } from '../../../src/shared/sea-source'
 import type { LocalStreamSource } from './local-source-stream'
 import type { StreamReadOptions, StreamBackupPreview, StreamProof } from './backup-stream'
 import { recordMetadata } from './backup-stream'
@@ -121,8 +122,8 @@ export function createSearchProjectionCollector(options: SearchProjectionReadOpt
           throw new Error('正文搜索投影日志字段无效。')
         if (
           record.sourceType === 'online' &&
-          ((record.cacheSourceUrl && record.cacheSourceUrl !== record.link) ||
-            (rawContent.sourceUrl && rawContent.sourceUrl !== record.link))
+          ((record.cacheSourceUrl && !sameSeaLog(record.cacheSourceUrl,record.link)) ||
+            (rawContent.sourceUrl && !sameSeaLog(rawContent.sourceUrl,record.link)))
         )
           throw new Error('正文来源与场次链接不匹配。')
         const messages = projectSearchTuples(rawContent.messages, options.preset, rawContent.parserVersion)

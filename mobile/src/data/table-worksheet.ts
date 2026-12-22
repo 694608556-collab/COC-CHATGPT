@@ -73,7 +73,7 @@ const errors: Record<string, number> = {
 
 /** The same complete cell/coordinate/type/row validation serves streaming
  * XML and the bounded native DOM tokenizer. Consumers select output only. */
-export function createWorksheetEvents(options: Pick<TableGridStreamOptions, 'readString' | 'onCell' | 'onRow'>, strings: number, sstBase: number, collectMerges: boolean): WorksheetEvents {
+export function createWorksheetEvents(options: Pick<TableGridStreamOptions, 'readString' | 'onCell' | 'onRow' | 'literalDates'>, strings: number, sstBase: number, collectMerges: boolean): WorksheetEvents {
     let row = -1,
       column = -1,
       values: Cell[] = [],
@@ -190,7 +190,7 @@ export function createWorksheetEvents(options: Pick<TableGridStreamOptions, 'rea
             unchangedBytes = cell.value?.unchangedSinglePartBytes(value)
           }
           else if (type === 'b') value = ['1', 'true', 'TRUE'].includes(raw)
-          else if (type === 'd') value = excelDate(raw)
+          else if (type === 'd') value = options.literalDates ? raw.split('T', 1)[0]! : excelDate(raw)
           else if (type === 'e') value = errors[raw] ?? null
           else if (type === undefined || type === 'n') {
             if (raw !== '') {

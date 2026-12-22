@@ -86,8 +86,37 @@ final class PublicFetchProtocol: URLProtocol {
         guard try store.finishFetch(batch).0 == 2 else { throw LogbookFailure("Profile revision failed") }
         let timing: LogbookJSON = ["environment": "CI Mac native only; excludes phone, WKWebView, Worker and network", "records": 114, "messages": 74457, "inputBytes": inputBytes, "chunks": chunks, "nativeInputEncodeMs": encodeMs, "nativeUploadAndStageMs": stageMs, "nativeCommitMs": (ProcessInfo.processInfo.systemUptime - start) * 1000]
         print("PUBLIC_FETCH_STORAGE " + (try logbookText(timing)))
+        // Exercise the metadata-only editor against the database, including its body writer.
+        let key = "public-record-0"
+        let original = try store.bodyText(key)
+        let equivalent = "https://log.weizaima.com?key=public-profile-0#changed"
+        var edit = try logbookObject(store.metadataText(key))
+        edit.removeValue(forKey: "cacheSourceUrl")
+        edit.removeValue(forKey: "fetchedAt")
+        edit["link"] = equivalent
+        _ = try store.mutate(expected: 2) { data in
+            try LogbookMutations.entity(["kind":"record", "value":edit], data:&data)
+        }
+        let reopened = try LogbookStore(url: root.appendingPathComponent("public.sqlite"))
+        let header = try logbookObject(reopened.metadataText(key))
+        guard try reopened.bodyText(key) == original, !original.isEmpty,
+              header["link"] as? String == equivalent, header["status"] as? String == "valid",
+              header["cacheSourceUrl"] as? String == rows[0]["link"] as? String,
+              !LogbookValidation.sameSeaLog(equivalent, "https://log.dice.zone/?key=public-profile-0"),
+              !LogbookValidation.sameSeaLog(equivalent, "https://log.weizaima.com/?key=Public-profile-0"),
+              LogbookValidation.sameSeaLog(equivalent, "http://log.weizaima.com/?ref=x&key=%70ublic-profile-0")
+        else { throw LogbookFailure("Equivalent source failed to preserve a stored body") }
     }
     static func main() throws {
+        let whitespace:LogbookJSON = ["id":"blank", "text":" \t\u{200b}", "images":[]]
+        let photo:LogbookJSON = ["id":"photo","text":"","images":[["url":"https://example.invalid/a.jpg"]]]
+        for rows in [[],[whitespace],[photo,["section":"目录"]]] as [[LogbookJSON]] {
+            var denied = false
+            do { try LogbookFetchBatch.validateContent(["messages":rows]) } catch { denied = true }
+            if !denied { throw LogbookFailure("空壳或目录项未被拒绝") }
+        }
+        try LogbookFetchBatch.validateContent(["messages":[photo]])
+        try LogbookFetchBatch.validateContent(["messages":[whitespace,photo,["id":"last","text":"终幕","images":[]]]])
         let sessions = Counter()
         let fetch = LogbookFetch { configuration, delegate, queue in
             precondition(configuration.httpMaximumConnectionsPerHost == 6)

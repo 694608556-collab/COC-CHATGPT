@@ -67,7 +67,10 @@ async function openLongPdf(
     await page.getByRole('button', { name: '全选此模组', exact: true }).click()
     await page.getByRole('button', { name: mode === 'batch' ? '批量导出' : '合成导出', exact: true }).click()
   }
-  await page.getByRole('combobox', { name: '文件格式', exact: true }).click()
+  const title = mode === 'single' ? '导出正文' : mode === 'batch' ? '批量导出' : '合成导出'
+  const dialog = page.getByRole('dialog', { name: title, exact: true })
+  await expect(dialog.getByRole('heading', { name: title, exact: true })).toBeVisible()
+  await dialog.getByRole('combobox', { name: '文件格式', exact: true }).click()
   await page.getByRole('option', { name: 'PDF', exact: true }).click()
 }
 
@@ -87,7 +90,7 @@ test('超过 150 页生成一个完整 PDF，期间显示真实页数进度且�
     })
   })
   await page.getByRole('button', { name: '保存导出文件' }).click()
-  await expect(page.getByRole('dialog', { name: '导出日志' }).getByRole('progressbar')).toContainText(
+  await expect(page.getByRole('dialog', { name: '导出正文', exact: true }).getByRole('progressbar')).toContainText(
     /\d+\/151/
   )
   await expect(page.getByRole('status')).toContainText('1 个文件', { timeout: 60000 })
@@ -118,7 +121,7 @@ test('76 场批量 PDF 显示真实文件/页进度并完整保存全部 76 个�
   test.setTimeout(90000)
   await openLongPdf(page, 'batch')
   await page.getByRole('button', { name: '保存导出文件' }).click()
-  await expect(page.getByRole('dialog', { name: '导出日志' }).getByRole('progressbar')).toContainText(
+  await expect(page.getByRole('dialog', { name: '批量导出', exact: true }).getByRole('progressbar')).toContainText(
     /文件 \d+\/76/
   )
   await expect(page.getByRole('status')).toContainText('76 个文件', { timeout: 60000 })
@@ -157,7 +160,7 @@ test('导出读到陈旧版本时弹窗内明确失败，关闭后可重试且�
   await writer.getByRole('button', { name: '保存修改', exact: true }).click()
   await expect(writer.getByRole('button', { name: '模组 公开的新版本模组', exact: true })).toBeVisible()
   await page.getByRole('button', { name: '保存导出文件' }).click()
-  const dialog = page.getByRole('dialog', { name: '导出日志' })
+  const dialog = page.getByRole('dialog', { name: '合成导出', exact: true })
   await expect(dialog.getByRole('alert')).toContainText('数据已变化')
   await dialog.getByRole('button', { name: '取消', exact: true }).click()
   await page.getByRole('button', { name: '刷新测试文件列表' }).click()
@@ -176,12 +179,12 @@ test('导出读到陈旧版本时弹窗内明确失败，关闭后可重试且�
 test('逐页导出中取消及时响应，不发布半成品、不生成副本，正文仍可阅读并能重新导出', async ({ page }) => {
   await openLongPdf(page)
   await page.getByRole('button', { name: '保存导出文件' }).click()
-  await expect(page.getByRole('dialog', { name: '导出日志' }).getByRole('progressbar')).toContainText(
+  await expect(page.getByRole('dialog', { name: '导出正文', exact: true }).getByRole('progressbar')).toContainText(
     /\d+\/151/
   )
   await page.getByRole('button', { name: '取消导出', exact: true }).click()
   await expect(page.getByRole('status')).toContainText('已取消 PDF 导出', { timeout: 2000 })
-  await expect(page.getByRole('dialog', { name: '导出日志' })).toHaveCount(0)
+  await expect(page.getByRole('dialog', { name: '导出正文', exact: true })).toHaveCount(0)
   await page.getByRole('button', { name: '刷新测试文件列表' }).click()
   await expect(page.getByText('测试文件（0）', { exact: true })).toBeVisible()
   await expect(page.getByText(/首行：探索开始 FIRST/).last()).toBeVisible()

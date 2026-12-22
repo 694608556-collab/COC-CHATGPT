@@ -1,3 +1,4 @@
+import { mediaChange, isSourceDifference, bodyGuard, type BodyGuard } from '../../../src/shared/record-health'
 import { hasLogEdits, moduleAliasSources } from '../../../src/shared/logbook'
 import { mergeRecordContent } from '../data/deferred-records'
 import type { LogbookPort } from '../data/native'
@@ -9,7 +10,7 @@ import {
   uploadTransferInBackground,
   closeUploadInBackground
 } from '../data/background'
-import { fetchRecords } from './fetch-records'
+import { checkFetchActive, fetchRecords, type FetchControl } from './fetch-records'
 import type { FetchProgress } from './fetch-records'
 import { requestRecord } from '../data/network'
 import type { FetchWorkerChannel } from '../data/worker-channel'
@@ -31,10 +32,19 @@ export async function collectFetchChanges(
   const modules = new Set(targets.map((row) => row.moduleId))
   const wanted = new Set(targets.map((row) => row.id))
   const edited = new Map<string, SessionRecord>()
+  const counts = new Map<string, number>()
+  const guards = new Map<string, BodyGuard>()
   const aliases: SessionRecord[] = []
   const pending: string[] = []
   function collect(rows: SessionRecord[]) {
-    for (const row of rows) if (wanted.has(row.id) && hasLogEdits(row)) edited.set(row.id, row)
+    for (const row of rows) {
+      if (!wanted.has(row.id)) continue
+      if (row.rawContent) {
+        counts.set(row.id, row.rawContent.messages.length)
+        guards.set(row.id, bodyGuard(row.rawContent))
+      }
+      if (hasLogEdits(row)) edited.set(row.id, row)
+    }
     aliases.push(...moduleAliasSources(rows))
   }
   const cached = snapshot.records.filter((row) => {
@@ -52,7 +62,7 @@ export async function collectFetchChanges(
       collect(content.records)
     }
   }
-  return { edited, aliases: moduleAliasSources(aliases) }
+  return { edited, counts, guards, aliases: moduleAliasSources(aliases) }
 }
 
 /**
@@ -74,13 +84,17 @@ export async function stagedFetch(
   expectedRevision: number,
   onResult: (record: SessionRecord) => void,
   onProgress: (progress: FetchProgress) => void,
-  previous?: PreviousBodies
+  previous?: PreviousBodies,
+  control: FetchControl = {}
 ) {
+  const preserved = new Set<string>()
+  const active = () => checkFetchActive(control.signal)
+  active()
   const wanted = new Set(ids)
   const targets = snapshot.records
     .filter((r) => wanted.has(r.id) && r.sourceType === 'online')
     .map(({ rawContent, manualContent, ...metadata }) => metadata)
-  if (!targets.length) return { fetched: [], saved: undefined }
+  if (!targets.length) return { fetched: [], saved: undefined, preserved }
   if (
     !port.beginFetchBatch ||
     !port.stageFetchResult ||
@@ -91,7 +105,8 @@ export async function stagedFetch(
     !port.cancelSnapshotEdit
   )
     throw new Error('批量暂存接口不可用。')
-  const { edited, aliases } = await collectFetchChanges(snapshot, targets, previous)
+  const { edited, aliases, counts, guards } = await collectFetchChanges(snapshot, targets, previous)
+  active()
   const batch = await port.beginFetchBatch({ ids: targets.map((r) => r.id), expectedRevision })
   const losslessTransfer = typeof port.appendSnapshotEditEncoded === 'function'
   const available: FetchWorkerChannel[] = losslessTransfer
@@ -126,29 +141,52 @@ export async function stagedFetch(
   }
   let queue = Promise.resolve()
   let committed = false
+  let unsupported = false
   try {
     const fetched = await fetchRecords(port, targets, {
-      concurrency: 12,
+      concurrency: control.signal && targets.length <= 6 ? 4 : 12,
+      signal: control.signal,
       onResult,
       onProgress,
       releaseBodies: true,
       async fetchAndStage(record) {
         const response = await requestRecord(port, record)
+        active()
         const channel = await acquireChannel()
         let prepared: Awaited<ReturnType<typeof prepareFetchUploadInBackground>> | undefined
         let expansionHeld = false
         try {
           await acquireExpansion()
           expansionHeld = true
-          prepared = await prepareFetchUploadInBackground(
-            snapshot,
-            response.record,
-            response.text,
-            channel,
-            losslessTransfer,
-            edited.get(record.id),
-            aliases.filter((source) => source.moduleId === record.moduleId)
-          )
+          active()
+          const prepare = (allowMedia = false, approvedDifference?: string) =>
+            prepareFetchUploadInBackground(
+              snapshot,
+              response.record,
+              response.text,
+              channel,
+              losslessTransfer,
+              edited.get(record.id),
+              aliases.filter((source) => source.moduleId === record.moduleId),
+              counts.get(record.id),
+              guards.get(record.id),
+              allowMedia, approvedDifference
+            )
+          prepared = await prepare()
+          active()
+          const warning = prepared.record.lastError
+          const accepted = warning === mediaChange
+            ? await control.confirmMedia?.(record.name)
+            : targets.length === 1 && !control.signal && isSourceDifference(warning) &&
+              await control.confirmDifference?.(record.name, warning)
+          if (accepted) {
+            active()
+            await closeUploadInBackground(prepared.id, channel)
+            prepared = undefined
+            // Revalidate the very same response. A new fetch needs its own decision.
+            prepared = await prepare(warning === mediaChange, warning)
+          }
+          active()
           const ready = prepared
           if (losslessTransfer && ready.keepsOriginalBytes === false) {
             releaseExpansion()
@@ -158,12 +196,14 @@ export async function stagedFetch(
           const task = queue.then(async () => {
             let upload: { id: string } | undefined
             try {
+              active()
               upload = await port.beginSnapshotEdit!({
                 expectedRevision,
                 bytes: ready.bytes,
                 sha256: ready.sha256
               })
               for (let index = 0; index < ready.count; index++) {
+                active()
                 if (losslessTransfer) {
                   const part = await uploadTransferInBackground(ready.id, index, channel)
                   await port.appendSnapshotEditEncoded!({ id: upload.id, index, ...part })
@@ -172,7 +212,17 @@ export async function stagedFetch(
                   await port.appendSnapshotEdit!({ id: upload.id, index, base64 })
                 }
               }
-              await port.stageFetchResult!({ batchId: batch.id, id: upload.id })
+              active()
+              const preserveRecord = ready.record.status !== 'valid' && !!counts.get(record.id)
+              const receipt = await port.stageFetchResult!({
+                batchId: batch.id,
+                id: upload.id,
+                preserveRecord
+              })
+              if (preserveRecord) {
+                preserved.add(record.id)
+                if (!receipt?.preserved) unsupported = true
+              }
               return ready.record
             } finally {
               if (upload) await port.cancelSnapshotEdit!({ id: upload.id })
@@ -193,9 +243,13 @@ export async function stagedFetch(
         }
       }
     })
+    active()
+    if (preserved.size === targets.length) return { fetched, saved: undefined, preserved }
+    if (unsupported) throw new Error('当前原生版本无法安全跳过失败项，本批未保存。请单独重试成功场次。')
+    control.onCommitting?.()
     const saved = await port.finishFetchBatch({ id: batch.id })
     committed = true
-    return { fetched, saved }
+    return { fetched, saved, preserved }
   } finally {
     // 原生完成提交已释放批次；不要让额外清理请求掩盖已保存的revision。
     if (!committed) await port.cancelFetchBatch({ id: batch.id })

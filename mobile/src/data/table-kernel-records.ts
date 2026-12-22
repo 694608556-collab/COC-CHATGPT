@@ -6,11 +6,12 @@ import { addStreamBytes, checkStreamCancelled } from './stream-json'
 export interface RecordsKernelSource { source: StreamProof; payloadJson: string }
 type Cell = [string, string, string, string, string, boolean]
 interface Payload {
+  date1904?: boolean
   version: 1; supported: true; projection: 'records'; compact: true
   stringCount: number; strings: Record<string, string>; validatedCells: number
   sheets: Array<{ name: string; order: number; mergedRanges: string[]; rows: Array<{ index: number; cells: Cell[] }> }>
 }
-type Events = Pick<TableGridStreamOptions, 'onSheetStart' | 'onRow' | 'onSheetEnd'> & {
+type Events = Pick<TableGridStreamOptions, 'onSheetStart' | 'onRow' | 'onSheetEnd' | 'literalDates'> & {
   onCell?: (cell: Parameters<NonNullable<TableGridStreamOptions['onCell']>>[0]) => void
 }
 function object(value: unknown): value is Record<string, unknown> {
@@ -34,6 +35,7 @@ function payload(kernel: RecordsKernelSource, source: StreamProof, signal?: Abor
   try { value = JSON.parse(kernel.payloadJson) } catch { invalid() }
   if (!object(value) || value.version !== 1 || typeof value.supported !== 'boolean') invalid()
   if (!value.supported) return
+  if (value.date1904 !== undefined && typeof value.date1904 !== 'boolean') invalid()
   if (value.projection !== 'records' || value.compact !== true || !integer(value.stringCount) ||
       !integer(value.validatedCells) || !object(value.strings) || !Array.isArray(value.sheets)) invalid()
   if (Object.keys(value.strings).length !== value.stringCount) invalid()
@@ -77,8 +79,9 @@ export async function readKernelRecordsGrid(kernel: RecordsKernelSource, source:
   }
   for (const sheet of value.sheets) {
     checkStreamCancelled(signal)
-    await options.onSheetStart({ name: sheet.name, order: sheet.order, mergedRanges: sheet.mergedRanges })
+    await options.onSheetStart({ name: sheet.name, order: sheet.order, mergedRanges: sheet.mergedRanges, ...(value.date1904 ? { date1904: true } : {}) })
     const events = createWorksheetEvents({
+      literalDates: options.literalDates,
       readString(index) {
         if (!integer(index) || index >= strings.length) invalid()
         return strings[index]!

@@ -448,9 +448,10 @@ public final class LogbookPlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentPickerD
                   let upload = self.snapshotUpload, upload.id == call.getString("id"),
                   try archive.bookmark() == batch.bookmark else { throw LogbookFailure("检测暂存或保存位置已变化。") }
             try store.check(batch.expected); try archive.requirePermission()
-            try batch.stage(upload)
+            let preserve = call.getBool("preserveRecord") == true
+            try batch.stage(upload, preserveRecord: preserve)
             self.snapshotUpload = nil
-            return [:]
+            return ["preserved": preserve]
         }
     }
     @objc func finishFetchBatch(_ call: CAPPluginCall) {

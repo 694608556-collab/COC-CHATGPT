@@ -8,8 +8,8 @@ import sys
 app = pathlib.Path(sys.argv[1])
 info = plistlib.loads((app / 'Info.plist').read_bytes())
 assert info['CFBundleIdentifier'] == 'coc.logbook'
-assert info['CFBundleShortVersionString'] == '1.1.0'
-assert info['CFBundleVersion'] == '59'
+assert info['CFBundleShortVersionString'] == '1.3.0'
+assert info['CFBundleVersion'] == '72'
 architectures = subprocess.check_output(['lipo', '-archs', str(app / info['CFBundleExecutable'])], text=True).strip()
 assert 'arm64' in architectures.split(), architectures
 public = app / 'public'

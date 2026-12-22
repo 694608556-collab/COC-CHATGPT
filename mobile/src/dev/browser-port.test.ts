@@ -6,6 +6,7 @@ import { createBrowserPort } from './browser-port'
 import { previewBackup } from '../data/backup'
 import { exampleBackup } from '../data/fixtures'
 import { createEmptyCharacter } from '../../../src/shared/coc-rules'
+import { saveEdit } from '../data/edit'
 import { encodeBase64, decodeBase64 } from '../data/native'
 
 afterEach(() => {
@@ -183,6 +184,86 @@ describe('浏览器测试存储事务：自动备份与数据保存独立', () =
     expect(await browser.documents()).toHaveLength(2)
     await browser.close()
   })
+  it('新建六版角色时以界面提交的创建时间入库，后续改名和整库保存不回拨时间', async () => {
+    const { browser, snapshot, json } = await setup()
+    const { port } = browser
+    const card = createEmptyCharacter({ edition: 6, name: '追潮者' })
+    const createdAt = '2026-12-20T02:52:37.472Z'
+    const committedAt = '2026-12-20T02:52:37.481Z'
+    await port.commitRestore({ json, expectedRevision: 0, confirmed: true })
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      vi.setSystemTime(new Date(createdAt))
+      const result = await saveEdit(
+        {
+          commitModule: port.commitModule,
+          commitEntity: (request) => {
+            vi.setSystemTime(new Date(committedAt))
+            return port.commitEntity(request)
+          }
+        },
+        snapshot,
+        { kind: 'character', value: card },
+        1
+      )
+      const stored = JSON.parse((await port.getState()).json!)
+      expect(stored.characters).toEqual(result.snapshot.characters)
+      expect(stored.characters[0]).toMatchObject({ createdAt, updatedAt: committedAt })
+      const renamed = { ...card, createdAt: committedAt, basic: { ...card.basic, name: '顾朝' } }
+      await port.commitEntity({ edit: { kind: 'character', value: renamed }, expectedRevision: 2 })
+      const after = await port.getState()
+      expect(JSON.parse(after.json!).characters[0]).toMatchObject({ createdAt, basic: { name: '顾朝' } })
+      await port.commitEdit({ json: after.json!, expectedRevision: 3 })
+      expect(JSON.parse((await port.getState()).json!).characters).toEqual(JSON.parse(after.json!).characters)
+    } finally {
+      vi.useRealTimers()
+      await browser.close()
+    }
+  })
+
+  it('新增模组和场次保留传入创建时间，后续以库内值为准，拒绝非字符串时间', async () => {
+    const { browser, snapshot, json } = await setup()
+    const { port } = browser
+    const createdAt = '2025-02-03T04:05:06Z'
+    const mod = { ...snapshot.modules[0]!, id: 'm2', name: '第二个模组', createdAt }
+    const row = {
+      ...snapshot.records[0]!,
+      id: 'r2',
+      moduleId: mod.id,
+      rawContent: undefined,
+      createdAt
+    }
+    try {
+      await port.commitRestore({ json, expectedRevision: 0, confirmed: true })
+      await port.commitModule({ value: mod, expectedRevision: 1 })
+      await port.commitEntity({ edit: { kind: 'record', value: row }, expectedRevision: 2 })
+      const saved = JSON.parse((await port.getState()).json!)
+      expect(saved.modules[1].createdAt).toBe(createdAt)
+      expect(saved.records[1].createdAt).toBe(createdAt)
+      await port.commitModule({ value: { ...mod, name: '改名后', createdAt: '' }, expectedRevision: 3 })
+      await port.commitEntity({
+        edit: { kind: 'record', value: { ...row, name: '改名后', createdAt: '' } },
+        expectedRevision: 4
+      })
+      const previous = await port.getState()
+      const after = JSON.parse(previous.json!)
+      expect(after.modules[1]).toMatchObject({ createdAt, name: '改名后' })
+      expect(after.records[1]).toMatchObject({ createdAt, name: '改名后' })
+      await expect(
+        port.commitModule({ value: { ...mod, createdAt: 1 as unknown as string }, expectedRevision: 5 })
+      ).rejects.toThrow('时间')
+      await expect(
+        port.commitEntity({
+          edit: { kind: 'record', value: { ...row, updatedAt: null as unknown as string } },
+          expectedRevision: 5
+        })
+      ).rejects.toThrow('时间')
+      expect(await port.getState()).toEqual(previous)
+    } finally {
+      await browser.close()
+    }
+  })
+
   it('单实体保存保留其他正文及角色字段，角色改名不改动模组 PC，旧版本拒绝', async () => {
     const { browser, name, snapshot } = await setup()
     const character = createEmptyCharacter({ edition: 7, moduleId: snapshot.modules[0]!.id, name: '原角色' })

@@ -1,4 +1,5 @@
 import type { MobileSnapshot } from './types'
+import { hasLegacyPrimary } from './character-links'
 /** 用户确认后一次提交的场次删除命令，不影响模组、角色或归档文件。 */
 interface BatchRecordDeletion {
   /** 操作白名单标识，类型为字面量 delete-records。 */
@@ -36,7 +37,8 @@ export async function applyAction(current: MobileSnapshot, action: DataAction): 
       next.modules = next.modules.filter((m) => m.id !== action.id)
       next.records = next.records.filter((r) => r.moduleId !== action.id)
       next.characters = next.characters.map((c) => {
-        const moduleIds = c.moduleIds.filter((id) => id !== action.id)
+        const ids = hasLegacyPrimary(c) ? [c.moduleId!, ...c.moduleIds] : c.moduleIds
+        const moduleIds = ids.filter((id) => id !== action.id)
         return { ...c, moduleIds, moduleId: moduleIds[0] }
       })
     } else if (action.kind === 'record') next.records = next.records.filter((r) => r.id !== action.id)

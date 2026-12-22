@@ -1,3 +1,4 @@
+import { applyEdit } from '../data/edit'
 import { expect, it } from 'vitest'
 import { fetchRecords } from './fetch-records'
 import { exampleBackup } from '../data/fixtures'
@@ -5,13 +6,23 @@ import { previewBackup } from '../data/backup'
 import type { FetchProgress } from './fetch-records'
 
 it('五场公开样本对照 2／3／4 路：有界、顺序稳定、完整正文、进度真实且输入不变', async () => {
-  const base = (await previewBackup(new TextEncoder().encode(JSON.stringify(exampleBackup())))).snapshot
-    .records[0]!
-  const records = Array.from({ length: 5 }, (_, i) => ({
-    ...base,
-    id: 'public-' + i,
-    link: 'https://log.weizaima.com/?key=public-' + i
+  const snapshot = (await previewBackup(new TextEncoder().encode(JSON.stringify(exampleBackup())))).snapshot
+  const base=snapshot.records[0]!
+  // This fixture used to change the key directly while retaining unrelated old
+  // words in the new record. Exercise the actual source switch, then the same
+  // 2/3/4-slot runs, with the original sequence and complete-text assertions.
+  const records = await Promise.all(Array.from({length:5}, async(_,i)=>{
+    const link='https://log.weizaima.com/?key=public-'+i
+    const changed=await applyEdit(snapshot,{kind:'record',value:{...base,link}})
+    const fresh=changed.records[0]!
+    expect(fresh.rawContent).toBeUndefined()
+    expect(fresh.status).toBe('pending')
+    return {...fresh,id:'public-'+i}
   }))
+  const retained=await fetchRecords({async fetchLog({url}){
+    return {status:200,url,text:JSON.stringify({messages:[{nickname:'公开主持人',content:'完整正文 '+new URL(url).searchParams.get('key')}]})}
+  }},records.map(row=>({...row,rawContent:base.rawContent})))
+  expect(retained.every(r=>r.status==='fetch_failed' && r.rawContent===base.rawContent)).toBe(true)
   const before = JSON.stringify(records)
   for (const concurrency of [2, 3, 4] as const) {
     const timings: number[] = []

@@ -60,7 +60,52 @@ function qqHead(line: string, start: number, next: number): Head | undefined {
   return { start, body, timestamp: time, ...who, strong: !!who.account || dateIncluded }
 }
 
-function heads(text: string, organized: boolean) {
+// Only explicit "已整理跑团日志" accepts standalone headers without timestamps.
+// Name inference is an editable suggestion. Never silently reparse ordinary text as dialogue.
+export function organizedNames(text: string, known: string[] = []) {
+  const roster = new Set(known.map((n) => n.trim()).filter(Boolean))
+  const lines = text.split(/\r\n?|\n/).map((s) => s.trim())
+  const candidates = new Map<string, { count: number; likely: boolean }>()
+  let first = true
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!
+    if (!line) continue
+    const atStart = first
+    first = false
+    const colon = /^([^:：\r\n]+)[：:](.*)$/u.exec(line)
+    const name = colon ? colon[1]!.trim() : line
+    const knownName = roster.has(name)
+    if (
+      !knownName &&
+      (/^(?:https?|file|ftp|CQ|\d+)$/i.test(name) ||
+        /[“”‘’"'。！？!?，,、；;：:【】[\]<>/\\]/u.test(name) ||
+        !/[\p{L}]/u.test(name) ||
+        name.length > (colon ? 32 : 12))
+    )
+      continue
+    if (!name) continue
+    const item = candidates.get(name) ?? { count: 0, likely: false }
+    item.count++
+    // Look through blank lines without removing any of them from the original record.
+    let next = i + 1
+    while (next < lines.length && !lines[next]) next++
+    const before = !lines[i - 1] || /[。！？”…）]$/u.test(lines[i - 1]!)
+    const plausible =
+      next < lines.length &&
+      !/^[^：:]+[：:]/u.test(lines[next]!) &&
+      (atStart || (before && (next !== i + 1 || name.length <= 4)))
+    item.likely ||= !!colon || knownName || plausible
+    candidates.set(name, item)
+  }
+  return Array.from(candidates)
+    .filter(([, item]) => item.likely || item.count > 1)
+    .map(([name]) => name)
+}
+
+function heads(text: string, organized: boolean, names?: string[]) {
+  const roster = new Set(
+    organized ? (names ?? organizedNames(text)).map((n) => n.trim()).filter(Boolean) : []
+  )
   const found: Head[] = []
   // The offsets refer to the untouched input, including CR, LF, CRLF, BOM, tabs and blank lines.
   const endings = /\r\n?|\n/g
@@ -70,8 +115,14 @@ function heads(text: string, organized: boolean) {
     const line = text.slice(start, delimiter?.index ?? text.length)
     const next = delimiter ? endings.lastIndex : text.length
     if (organized) {
-      const label = /^([^：:\r\n]+)[：:]$/u.exec(line.trim())
-      if (label?.[1]?.trim()) found.push({ start, body: next, ...participant(label[1]), strong: false })
+      const value = line.trim()
+      const colon = /^([^：:\r\n]+)[：:][ \t]*(.*)$/u.exec(value)
+      const name = roster.has(value) ? value : colon?.[1]?.trim()
+      if (name && roster.has(name)) {
+        const inline = value !== name && colon?.[2]
+        const body = inline ? start + line.trimEnd().length - inline.length : next
+        found.push({ start, body, ...participant(name), strong: false })
+      }
     } else {
       const item = qqHead(line, start, next)
       if (item) found.push(item)
@@ -83,16 +134,18 @@ function heads(text: string, organized: boolean) {
 
 /** Preview manual text, retaining every source byte in the caller's original manualContent.
  * Uncertain input stays plain until the user explicitly selects the format. */
-export function parseManual(text: string, format: ManualFormat = 'auto'): ParsedManual {
+export function parseManual(text: string, format: ManualFormat = 'auto', names?: string[]): ParsedManual {
   const plain: ParsedManual = { format: 'plain', empty: 0, multiline: 0, warnings: [] }
   if (format === 'plain') return plain
   const organized = format === 'organized'
-  const marks = heads(text, organized)
+  const marks = heads(text, organized, names)
   const first = marks[0]
   if (!first) {
     if (format !== 'auto')
       plain.warnings.push(
-        organized ? '未找到单独成行的“称呼：”标记，保留原文。' : '没有识别到 QQ 发言时间和称呼，保留原文。'
+        organized
+          ? '未识别到团员。请检查单独成行的团员名或「团员名：正文」，也可以手动补充名单。'
+          : '没有识别到 QQ 发言时间和称呼，保留原文。'
       )
     return plain
   }
@@ -113,8 +166,10 @@ export function parseManual(text: string, format: ManualFormat = 'auto'): Parsed
     multiline = 0
   const messages: LogMessage[] = marks.map((h, index) => {
     const end = marks[index + 1]?.start ?? text.length
-    const before = text.slice(h.start, h.body)
-    const content = text.slice(h.body, end)
+    // Keep the blank gap after a standalone name in the lossless prefix, not in the visible bubble.
+    const gap = organized ? (/^(?:[ \t]*(?:\r\n?|\n))+/u.exec(text.slice(h.body, end))?.[0].length ?? 0) : 0
+    const before = text.slice(h.start, h.body + gap)
+    const content = text.slice(h.body + gap, end)
     const separator = /(?:\r\n?|\n)(?:[ \t]*(?:\r\n?|\n))?$/u.exec(content)?.[0] ?? ''
     const body = content.slice(0, content.length - separator.length)
     if (isInvisible(body)) empty++
@@ -140,10 +195,14 @@ export function parseManual(text: string, format: ManualFormat = 'auto'): Parsed
 }
 
 /** Call with an explicitly accepted manual source. Never reinterpret a manually pasted online URL. */
-export function prepareManual(record: SessionRecord, format: ManualFormat = 'auto'): SessionRecord {
+export function prepareManual(
+  record: SessionRecord,
+  format: ManualFormat = 'auto',
+  names?: string[]
+): SessionRecord {
   if (record.sourceType !== 'manual' || record.manualContent === undefined) return record
   if (format === 'auto' && record.rawContent) return record
-  const parsed = parseManual(record.manualContent, format)
+  const parsed = parseManual(record.manualContent, format, names)
   if (format !== 'auto' && format !== 'plain' && !parsed.log)
     throw new Error(parsed.warnings[0] ?? '无法识别正文，请检查格式。')
   return parsed.log || record.rawContent ? { ...record, rawContent: parsed.log } : record

@@ -1,3 +1,4 @@
+import { tableDateChanged } from './table-manual'
 import type { MobileSnapshot } from './types'
 import { mergeTableImport, tablePreviewBaseline } from './table-preview'
 
@@ -37,7 +38,7 @@ export function createTableDelta(before: MobileSnapshot, after: MobileSnapshot):
       .filter((r, i) => !jsonEqual(r, before.modules[i])),
     charactersAdded: after.characters.slice(before.characters.length),
     recordsAdded: after.records.slice(before.records.length),
-    manualUpdates: after.records.slice(0, before.records.length).filter((r) => r.manualContent !== undefined)
+    manualUpdates: after.records.slice(0, before.records.length).filter((r, i) => r.manualContent !== undefined || tableDateChanged(before.records[i]!, r))
   }
   if (!jsonEqual(applyTableDelta(delta, before, after.exportedAt), after))
     throw new Error('表格差量与完整预览不一致。')
@@ -71,7 +72,7 @@ export function applyTableDelta(
   )
     fail()
   const baseline = current
-    ? tablePreviewBaseline(current)
+    ? tablePreviewBaseline(current, false)
     : {
         schemaVersion: 2 as const,
         exportedAt,
@@ -98,9 +99,12 @@ export function applyTableDelta(
     }
     return result
   }
+  const originals = new Map(baseline.records.map((r) => [r.id, r]))
   if (
     !Array.isArray(delta.manualUpdates) ||
-    delta.manualUpdates.some((r) => !r || r.sourceType !== 'manual' || typeof r.manualContent !== 'string')
+    delta.manualUpdates.some((r) => !r || r.sourceType !== 'manual' ||
+      (r.manualContent !== undefined ? typeof r.manualContent !== 'string' :
+        !originals.has(r.id) || !tableDateChanged(originals.get(r.id)!, r)))
   )
     fail()
   const next: MobileSnapshot = {

@@ -1,7 +1,7 @@
 import { readTableGridStream } from './table-grid-stream'
 import { readLocalSourceStream } from './local-source-stream'
 import type { LocalStreamSource } from './local-source-stream'
-import { createImportSheetParser } from '../../../src/shared/table-import'
+import { createImportSheetParser, type TableSheetStats } from '../../../src/shared/table-import'
 import { readWorkbookGrid } from '../../../src/shared/table-grid'
 import type { GridSheet } from '../../../src/shared/table-grid'
 import { detectCharacterSheets, importCharacterFromSheet } from '../../../src/shared/character-template'
@@ -30,12 +30,14 @@ export interface TableStreamJob {
   /** Opt-in numeric milliseconds only; diagnostics remain inside measured work. */
   measure?: boolean
   recordsKernel?: RecordsKernelSource
+  /** Optional, metadata only. No original bodies or write authority enter this worker. */
+  cachedNames?: Array<[string, string, string]>
 }
 /** Mutually exclusive complete draft/candidate results with optional numeric diagnostics. */
 type TableStreamResult = (
   | { draft: Coc7ImportPreview; candidate?: never; candidates?: never }
   | { draft?: never; candidate: { bytes: number; sha256: string }; candidates: number }
-) & { timing?: Record<string, number> }
+) & { timing?: Record<string, number>; sheets?: TableSheetStats[]; invalidated?: string[] }
 
 /** Writes only a native-owned private candidate; never writes production data.
  * @param job Complete source credentials, parsing mode and optional diagnostics.
@@ -55,6 +57,14 @@ export async function performTableStreamJob(
   const jobStart = performance.now(),
     timing: Record<string, number> = {}
   const measureRecords = job.measure === true && job.kind === 'records'
+  const sheets: TableSheetStats[] = []
+  const cached = new Map<string, string[]>(), invalidated = new Set<string>()
+  for (const [moduleName, name, id] of job.cachedNames ?? []) {
+    const key = JSON.stringify([moduleName, name])
+    const matches = cached.get(key)
+    if (matches) matches.push(id)
+    else cached.set(key, [id])
+  }
   checkStreamBudget(job.maximumStageBytes)
   const digest = new StreamSha256(),
     encoder = new TextEncoder()
@@ -257,10 +267,12 @@ export async function performTableStreamJob(
     }
     await sendEncoded(key, text)
   }
-  const start = (info: { name: string; order: number; mergedRanges?: string[] }) => {
+  const start = (info: { name: string; order: number; mergedRanges?: string[]; date1904?: boolean; firstRow?: number }) => {
     checkStreamCancelled(signal)
     order = info.order
-    parser = createImportSheetParser(info.name)
+    const stats = {sheet: info.name, blanks: 0, notes: 0, candidates: 0, beforeHeader: 0, hasHeader: false}
+    if (job.cachedNames) sheets[info.order] = stats
+    parser = createImportSheetParser(info.name, { ...info, stats })
     sheet = { name: info.name, rows: [], mergedRanges: info.mergedRanges ?? [] }
     cardSheet = job.kind === 'coc7' && info.name === '人物卡' ? {} : undefined
   }
@@ -273,10 +285,14 @@ export async function performTableStreamJob(
       sheet.rows[value.index] = value.values
       return
     }
-    const parsed = parser(value.values)
+    const parsed = parser(value.values, value.index)
     if (!parsed) return
     if (!parsed.moduleName) throw new Error(parsed.sheet + ' 缺少模组名，请补齐后重新导入。')
     if (parsed.link) parseSeaLogUrl(parsed.link)
+    if (cached.size && parsed.manualContent !== undefined) {
+      const key = JSON.stringify([parsed.moduleName, parsed.sessionName])
+      for (const id of cached.get(key) ?? []) invalidated.add(id)
+    }
     const jsonStart = measureRecords ? performance.now() : 0
     const text = 'T' + JSON.stringify({ sheetOrder: order, rowOrder: value.index, value: parsed }) + '\n'
     if (measureRecords)
@@ -340,7 +356,7 @@ export async function performTableStreamJob(
         ? await readKernelRecordsGrid(
             job.recordsKernel,
             job.source,
-            { onSheetStart: start, onRow: row, onSheetEnd: end },
+            { onSheetStart: start, onRow: row, onSheetEnd: end, literalDates: true },
             signal
           )
         : false
@@ -363,9 +379,9 @@ export async function performTableStreamJob(
         offset += chunk.length
       }
       if (offset !== bytes.length) throw new Error('表格来源未完整读取。')
-      const workbook = readWorkbookGrid(bytes, job.name)
+      const workbook = readWorkbookGrid(bytes, job.name, job.kind === 'records' ? 'records' : 'characters')
       for (const [index, current] of workbook.sheets.entries()) {
-        await start({ name: current.name, order: index, mergedRanges: current.mergedRanges })
+        await start({ name: current.name, order: index, mergedRanges: current.mergedRanges, date1904: current.date1904, firstRow: current.firstRow })
         for (const key of Object.keys(current.rows)) {
           const rowIndex = Number(key)
           await row({ index: rowIndex, values: current.rows[rowIndex]! })
@@ -380,6 +396,8 @@ export async function performTableStreamJob(
         if (measureRecords) timing.jsSourceReadAndProofMs = timing.sourceReadAndProof
       }
       await readTableGridStream({
+        literalCsv: job.kind === 'records',
+        literalDates: job.kind === 'records',
         name: job.name,
         format: job.format,
         source: replay,
@@ -472,6 +490,7 @@ export async function performTableStreamJob(
     return {
       candidate,
       candidates,
+      ...(job.cachedNames ? { sheets, invalidated: Array.from(invalidated) } : {}),
       ...(measureRecords ? { timing: { ...timing, jsTotalMs: performance.now() - jobStart } } : {})
     }
   } finally {

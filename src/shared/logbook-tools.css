@@ -35,7 +35,7 @@
   box-shadow: 0 18px 55px #0003;
   border-radius: 16px;
 }
-.lb-dialog[aria-label='解析 QQ 聊天记录'] {
+.lb-dialog[aria-label='整理手动正文'] {
   width: min(100%, 860px);
 }
 .lb-heading,
@@ -390,8 +390,21 @@
     left: calc(50% - 19px);
     border-radius: 4px;
   }
-  .lb-dialog button:not([role='option']) {
-    min-height: 38px;
+  .lb-dialog button:not([role='option']):not(.lb-list-row):not(.dropdown-trigger) {
+    min-height: 34px;
+    line-height: 1.3;
+    position: relative;
+  }
+  .lb-dialog button:not([role='option']):not(.lb-list-row):not(.dropdown-trigger)::after {
+    content: '';
+    position: absolute;
+    top: -5px;
+    bottom: -5px;
+    left: 0;
+    right: 0;
+  }
+  .lb-dialog .lb-heading button {
+    flex: none;
   }
   .lb-shade .lb-form input:not([type='checkbox']),
   .lb-format .dropdown-trigger,
@@ -445,3 +458,11 @@
 .lb-sync-options small {
   margin: 4px 0;
 }
+
+
+.lb-organized {display:grid; gap:8px; justify-items:start; margin-top:12px}
+.lb-organized label { display:grid; gap:6px; width:100%; font-weight:600 }
+.lb-organized textarea { box-sizing:border-box; border-radius:10px; border:1px solid var(--line); padding:10px 12px;
+  font:inherit; font-weight:400; line-height:1.6; color:var(--text); background:var(--panel); width:100%; resize:vertical }
+.lb-organized textarea:focus { outline:none; border-color:var(--accent); box-shadow:0 0 0 3px var(--accent-soft) }
+.lb-organized small { color:var(--muted) }

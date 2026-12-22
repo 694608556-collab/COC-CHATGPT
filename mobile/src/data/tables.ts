@@ -1,12 +1,14 @@
+import { manualDigest, manualConflict, type TableBaseline, verifyTableReplacement } from './table-manual'
 import { readWorkbookGrid } from '../../../src/shared/table-grid'
 import { detectCharacterSheets, importCharacterFromSheet } from '../../../src/shared/character-template'
-import { parseImportSheet, mergeImportedParticipants } from '../../../src/shared/table-import'
+import { parseImportSheet, mergeImportedParticipants, type TableSheetStats } from '../../../src/shared/table-import'
 import type { MobileSnapshot } from './types'
 import type { SessionRecord, ModuleRecord } from '../../../src/shared/types'
 import { previewBackup } from './backup'
 import { parseSeaLogUrl } from './sea-parser'
 
 export interface TablePreview {
+  sheets?: TableSheetStats[]
   lease?: string
   next: MobileSnapshot
   names: string[]
@@ -15,15 +17,18 @@ export interface TablePreview {
   updated: number
 }
 export async function importTable(
-  current: MobileSnapshot,
+  current: TableBaseline,
   bytes: Uint8Array,
   name: string,
   kind: 'records' | 'characters'
 ): Promise<TablePreview> {
-  const workbook = readWorkbookGrid(bytes, name)
-  const next: MobileSnapshot = JSON.parse(JSON.stringify(current))
+  const workbook = readWorkbookGrid(bytes, name, kind)
+  const { protectedManual, ...snapshot } = current
+  const protectedById = new Map(protectedManual)
+  const next: MobileSnapshot = JSON.parse(JSON.stringify(snapshot))
   let updated = 0
   const names: string[] = []
+  const sheets: TableSheetStats[] = []
   const warnings: string[] = workbook.sheets.flatMap((s) => (s.skippedReason ? [s.skippedReason] : []))
   if (kind === 'characters') {
     for (const found of detectCharacterSheets(workbook)) {
@@ -50,9 +55,10 @@ export async function importTable(
     const counts = new Map<string, number>()
     const links = new Map<string, Set<string>>()
     const manualNames = new Map<string, SessionRecord[]>()
-    const manualLinks = new Map<string, SessionRecord[]>()
+    const duplicatedModules = new Set<string>()
     for (const module of next.modules)
       if (!modulesByName.has(module.name)) modulesByName.set(module.name, module)
+      else duplicatedModules.add(module.name)
     /** 将预览场次加入索引；同名手动场次保留全部候选，禁止歧义覆盖。
      * @param record 预览副本中的场次。
      * @returns 无返回值。
@@ -64,21 +70,21 @@ export async function importTable(
         if (!existing) links.set(record.moduleId, (existing = new Set()))
         existing.add(record.link)
       }
-      if (record.sourceType === 'manual') {
-        for (const [index, key] of [
-          [manualNames, JSON.stringify([record.moduleId, record.name])],
-          [manualLinks, JSON.stringify([record.moduleId, record.name, record.link])]
-        ] as const) {
-          const rows = index.get(key)
-          if (rows) rows.push(record)
-          else index.set(key, [record])
-        }
-      }
+      const key = JSON.stringify([record.moduleId, record.name])
+      const rows = manualNames.get(key)
+      if (rows) rows.push(record)
+      else manualNames.set(key, [record])
     }
     for (const record of next.records) indexRecord(record)
-    for (const row of workbook.sheets.flatMap((sheet) => parseImportSheet(sheet.name, sheet.rows))) {
+    for (const row of workbook.sheets.flatMap((sheet) => {
+      const stats = {sheet: sheet.name, blanks: 0, notes: 0, candidates: 0, beforeHeader: 0, hasHeader: false}
+      sheets.push(stats)
+      return parseImportSheet(sheet.name, sheet.rows, {...sheet, stats})
+    })) {
       if (!row.moduleName) throw new Error(row.sheet + ' 缺少模组名，请补齐后重新导入。')
       if (row.link) parseSeaLogUrl(row.link)
+      if (duplicatedModules.delete(row.moduleName))
+        warnings.push(row.moduleName + '：存在同名模组，将按列表中第一个模组导入。')
       let module = modulesByName.get(row.moduleName)
       const date = new Date().toISOString()
       if (!module) {
@@ -97,22 +103,34 @@ export async function importTable(
         modulesByName.set(module.name, module)
       } else Object.assign(module, mergeImportedParticipants(module, { kps: row.kps, pairs: row.pairs }))
       const manual = Boolean(row.manualContent?.trim())
-      const candidates = manual
-        ? ((row.link
-            ? manualLinks.get(JSON.stringify([module.id, row.sessionName, row.link]))
-            : manualNames.get(JSON.stringify([module.id, row.sessionName]))) ?? [])
-        : []
+      const dateOnly = !manual && !row.link && !!row.playDate
+      const candidates = (manual || dateOnly) && row.sessionName
+        ? manualNames.get(JSON.stringify([module.id, row.sessionName])) ?? [] : []
+      if (candidates.length > 1) {
+        if (dateOnly) throw new Error(row.sessionName + '：存在多个同名场次，无法单独更新日期。')
+        warnings.push(row.sessionName + '：存在多个同名场次，保留原文并另存为新场次。')
+      }
       if (candidates.length === 1) {
         const existing = candidates[0]!
-        updated++
-        existing.manualContent = row.manualContent
-        existing.updatedAt = date
+        if (existing.sourceType !== 'manual' || (row.link && row.link !== existing.link))
+          throw new Error(row.sessionName + '：同名场次为在线来源或来源不同，请先核对。')
+        if (manual && existing.manualContent !== row.manualContent) {
+          const protectedDigest = protectedById.get(existing.id)
+          if (protectedDigest !== undefined && (protectedDigest === null || protectedDigest !== manualDigest(row.manualContent!)))
+            manualConflict(existing.name)
+          verifyTableReplacement(existing, row.manualContent!)
+          existing.manualContent = row.manualContent
+          delete existing.rawContent
+        }
+        if (manual || existing.playDate !== row.playDate || existing.dateSource !== 'manual')
+          existing.updatedAt = date
         if (row.playDate) {
           existing.playDate = row.playDate
           existing.dateSource = 'manual'
         }
+        updated++
         names.push(module.name + ' / ' + existing.name)
-        warnings.push(existing.name + '：将更新已有同名手动场次正文，确认后生效。')
+        warnings.push(existing.name + '：将更新已有同名手动场次' + (manual ? '正文' : '日期') + '，确认后生效。')
         continue
       }
       if (row.link && links.get(module.id)?.has(row.link)) {
@@ -145,6 +163,7 @@ export async function importTable(
   return {
     next: (await previewBackup(new TextEncoder().encode(JSON.stringify(next)))).snapshot,
     names,
+    ...(sheets.length ? {sheets} : {}),
     updated,
     warnings
   }

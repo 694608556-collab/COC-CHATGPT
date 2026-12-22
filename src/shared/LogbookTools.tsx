@@ -32,6 +32,7 @@ const added = {
   hideImages: MEDIA_LABEL,
   hideEmpty: '隐藏空白消息',
   hideSystem: '隐藏系统消息',
+  simplifyRolls: '简化判定描述',
   mergeConsecutive: '合并同一团员的连续发言'
 }
 const formats: Record<ManualFormat, string> = {
@@ -55,36 +56,46 @@ export function ReadingOptions({
   onPreset,
   disabled,
   all,
-  batched
-}: Options & { all?: boolean; batched?: boolean }) {
+  batched,
+  omitRolls
+}: Options & { all?: boolean; batched?: boolean; omitRolls?: boolean }) {
   const hintId = useId()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [pending, setPending] = useState<Partial<FilterPreset>>({})
   async function change(key: keyof FilterPreset, checked: boolean) {
-    if (!batched) setBusy(true)
+    if (!batched) {
+      setPending({ [key]: checked })
+      setBusy(true)
+    }
     setError('')
     try {
       await onPreset({ [key]: checked })
     } catch (e) {
       setError(friendly(e))
     } finally {
+      setPending({})
       setBusy(false)
     }
   }
   return (
     <>
-      {Object.entries(all ? { ...original, ...added } : added).map(([key, label]) => (
-        <label key={key} className="check lb-check">
-          <input
-            type="checkbox"
-            disabled={busy || disabled}
-            aria-describedby={key === 'hideSystem' ? hintId : undefined}
-            checked={preset[key as keyof FilterPreset] ?? key === 'hideEmpty'}
-            onChange={(e) => void change(key as keyof FilterPreset, e.target.checked)}
-          />
-          {label}
-        </label>
-      ))}
+      {Object.entries(all ? { ...original, ...added } : added)
+        .filter(([key]) => !omitRolls || key !== 'simplifyRolls')
+        .map(([key, label]) => (
+          <label key={key} className="check lb-check">
+            <input
+              type="checkbox"
+              disabled={busy || disabled}
+              aria-describedby={key === 'hideSystem' ? hintId : undefined}
+              checked={
+                pending[key as keyof FilterPreset] ?? preset[key as keyof FilterPreset] ?? key === 'hideEmpty'
+              }
+              onChange={(e) => void change(key as keyof FilterPreset, e.target.checked)}
+            />
+            {label}
+          </label>
+        ))}
       <small className="lb-reading-hint" id={hintId}>
         {SYSTEM_HINT}
       </small>
@@ -150,26 +161,43 @@ export function EditOptions({
   )
 }
 
-function analyze(text: string, format: ManualFormat) {
+import { organizedNames } from './logbook-manual'
+
+function analyze(text: string, format: ManualFormat, names?: string[]) {
   try {
-    return parseManual(text, format)
+    return parseManual(text, format, names)
   } catch (e) {
     return { log: undefined, format: 'plain' as const, empty: 0, multiline: 0, warnings: [friendly(e)] }
   }
 }
-type PreviewProps = { text: string; format: ManualFormat; onFormat: (f: ManualFormat) => void }
-export function ManualPreview({ text, format, onFormat }: PreviewProps) {
+type PreviewProps = {
+  names?: string[]
+  known?: string[]
+  onNames?: (names?: string[]) => void
+  text: string
+  format: ManualFormat
+  onFormat: (f: ManualFormat) => void
+}
+export function ManualPreview({ text, format, onFormat, names, onNames, known }: PreviewProps) {
   const [stable, setStable] = useState(text)
   const [open, setOpen] = useState(false)
   const [page, setPage] = useState(0)
   useEffect(() => {
+    // On first open the current preview is already valid. Only a change in
+    // the source text should schedule a new parse and return to page one.
+    if (text === stable) return
     const timer = setTimeout(() => {
       setStable(text)
       setPage(0)
     }, 200)
     return () => clearTimeout(timer)
-  }, [text])
-  const parsed = useMemo(() => analyze(stable, format), [stable, format])
+  }, [text, stable])
+  const inferred = useMemo(
+    () => (format === 'organized' ? organizedNames(stable, known) : undefined),
+    [stable, format, known]
+  )
+  const chosen = names ?? inferred
+  const parsed = useMemo(() => analyze(stable, format, chosen), [stable, format, chosen])
   const count = parsed.log?.messages.length ?? 0
   const from = Math.min(page, Math.max(0, Math.ceil(count / 10) - 1))
   const members = useMemo(() => new Set(parsed.log?.messages.map(memberKey).filter(Boolean)).size, [parsed])
@@ -205,6 +233,27 @@ export function ManualPreview({ text, format, onFormat }: PreviewProps) {
             </>
           ) : (
             '保留普通文本及原有换行'
+          )}
+        </div>
+      )}
+      {format === 'organized' && onNames && (
+        <div className="lb-organized">
+          <label>
+            团员名单
+            <textarea
+              aria-label="团员名单"
+              rows={3}
+              value={chosen?.join('\n') ?? ''}
+              onChange={(e) => onNames(e.target.value.split(/\r?\n/))}
+            />
+          </label>
+          <small>
+            每行一个团员。识别独占一行的名称和「名称：正文」，多段发言保留在同一条中。请核对名单后预览。
+          </small>
+          {names && (
+            <button type="button" onClick={() => onNames(undefined)}>
+              重新识别名单
+            </button>
           )}
         </div>
       )}
@@ -493,7 +542,9 @@ function RoleSync({
                 {chosen.map(({ member, conflicts }) =>
                   conflicts.map((entry) => (
                     <small key={JSON.stringify([member.key, entry.id])}>
-                      {entry.name} · {display(member.name)}{'\u3000'}{entry.role} → {member.role}
+                      {entry.name} · {display(member.name)}
+                      {'\u3000'}
+                      {entry.role} → {member.role}
                     </small>
                   ))
                 )}
@@ -608,6 +659,7 @@ export function LogbookTools(props: ToolsProps) {
   const [selected, choose] = useState<Member>()
   const [pending, request] = useState<Pending>()
   const [format, setFormat] = useState<ManualFormat>('auto')
+  const [customNames, setCustomNames] = useState<string[]>()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const pane = useRef<HTMLDivElement>(null)
@@ -626,6 +678,15 @@ export function LogbookTools(props: ToolsProps) {
       ),
     [module, props.candidates]
   )
+  const organized = useMemo(
+    () =>
+      format === 'organized'
+        ? (customNames ?? organizedNames(record?.manualContent ?? '', names))
+            .map((s) => s.trim())
+            .filter(Boolean)
+        : undefined,
+    [customNames, format, record, names]
+  )
   const inRoster = tab === 'members' || tab === 'rename' || tab === 'sync'
   const members = useMemo(
     () => (inRoster ? roster(record ? [record] : records) : []),
@@ -637,7 +698,7 @@ export function LogbookTools(props: ToolsProps) {
     members: local ? '本场团员' : '团员名册',
     rename: '编辑团员',
     sync: '同步团员身份',
-    parse: '解析 QQ 聊天记录',
+    parse: '整理手动正文',
     batch: '批量整理手动正文',
     deleted: '已删除的消息',
     settings: '阅读设置'
@@ -852,8 +913,8 @@ export function LogbookTools(props: ToolsProps) {
                 <>
                   {menu('本场团员', '查看发言，设置团内称呼与身份', () => setTab('members'))}
                   {record.sourceType === 'manual' &&
-                    menu('解析 QQ 聊天记录', '识别发言时间、昵称和完整段落', () => setTab('parse'))}
-                  {menu('阅读设置', '调整所有场次的显示与过滤选项', () => setTab('settings'))}
+                    menu('整理手动正文', '解析 QQ 聊天记录或已整理的团员发言', () => setTab('parse'))}
+                  {menu('阅读设置', '调整全局阅读与导出默认选项', () => setTab('settings'))}
                   {menu('已删除的消息', deleted.length + ' 条可恢复', () => setTab('deleted'))}
                   {menu(
                     '恢复原始正文',
@@ -869,13 +930,23 @@ export function LogbookTools(props: ToolsProps) {
               )}
               {tab === 'settings' && (
                 <div className="lb-options">
+                  <p className="lb-reading-hint">
+                    这里修改全局默认选项。如需只改本模组，请使用正文上方的「排版与阅读」。
+                  </p>
                   <ReadingOptions preset={props.preset} onPreset={props.onPreset} all />
                 </div>
               )}
               {tab === 'batch' && <BatchList records={records} request={request} />}
               {tab === 'parse' && record && (
                 <>
-                  <ManualPreview text={record.manualContent ?? ''} format={format} onFormat={setFormat} />
+                  <ManualPreview
+                    text={record.manualContent ?? ''}
+                    format={format}
+                    onFormat={setFormat}
+                    known={names}
+                    names={customNames}
+                    onNames={setCustomNames}
+                  />
                   {record.rawContent && (
                     <p className="lb-warn">
                       本场已有整理或编辑。重新解析前请核对原文，已有修改不会自动覆盖。
@@ -886,7 +957,7 @@ export function LogbookTools(props: ToolsProps) {
                       type="button"
                       className="primary"
                       onClick={() => {
-                        const result = analyze(record.manualContent ?? '', format)
+                        const result = analyze(record.manualContent ?? '', format, organized)
                         if (!result.log && format !== 'plain') {
                           setError(result.warnings[0] || '未识别到发言，请检查正文格式。')
                           return
@@ -894,7 +965,7 @@ export function LogbookTools(props: ToolsProps) {
                         setError('')
                         request({
                           summary: '按「' + formats[result.format] + '」整理本场正文？保留完整原文。',
-                          action: { kind: 'parse', ids: [record.id], format }
+                          action: { kind: 'parse', ids: [record.id], format, names: organized }
                         })
                       }}
                     >

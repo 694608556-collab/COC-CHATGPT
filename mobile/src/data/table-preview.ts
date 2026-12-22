@@ -1,14 +1,46 @@
+import {
+  manualDigest,
+  replaceableManual,
+  type TableBaseline,
+  tableDateChanged,
+  tableManualView,
+  verifyTableReplacement
+} from './table-manual'
 import type { MobileSnapshot } from './types'
 
 /** 生成只含元数据的表格预览基线，正文仍由原快照/原生库持有。
  * @param current 当前列表快照，可以含已读取或延迟读取的正文。
  * @returns 独立记录外壳，不包含旧rawContent/manualContent，也不修改输入。
  */
-export function tablePreviewBaseline(current: MobileSnapshot): MobileSnapshot {
-  return {
-    ...current,
-    records: current.records.map((record) => ({ ...record, rawContent: undefined, manualContent: undefined }))
-  }
+export function tablePreviewBaseline(current: TableBaseline, preflight = true): TableBaseline {
+  const { protectedManual: _previousChecks, ...snapshot } = current
+  const protectedManual: Array<[string, string | null]> = []
+  const records = snapshot.records.map((record) => {
+    if (preflight && record.sourceType === 'manual' && record.rawContent && !replaceableManual(record)) {
+      protectedManual.push([
+        record.id,
+        record.manualContent === undefined ? null : manualDigest(record.manualContent)
+      ])
+    }
+    return { ...record, rawContent: undefined, manualContent: undefined }
+  })
+  return { ...snapshot, records, ...(protectedManual.length ? { protectedManual } : {}) }
+}
+
+/** Bodies cached before a streamed commit are safe to carry over only at the
+ * exact returned revision, excluding every candidate that could replace one. */
+export function tableCacheNames(current: MobileSnapshot): Array<[string, string, string]> {
+  const modules = new Map(current.modules.map((m) => [m.id, m.name]))
+  return current.records.flatMap(
+    (r): Array<[string, string, string]> =>
+      r.sourceType === 'manual' && (r.rawContent || r.manualContent !== undefined)
+        ? [[modules.get(r.moduleId) ?? '', r.name, r.id]]
+        : []
+  )
+}
+
+export function refreshedTableViews(next: MobileSnapshot, ids: Set<string>): MobileSnapshot {
+  return { ...next, records: next.records.map((row) => (ids.has(row.id) ? tableManualView(row) : row)) }
 }
 
 /** 用户合并传入快照已持有的正文，仅表格明确提供的正文覆盖原值。
@@ -18,17 +50,19 @@ export function tablePreviewBaseline(current: MobileSnapshot): MobileSnapshot {
  */
 export function restoreTableBodies(preview: MobileSnapshot, complete: MobileSnapshot): MobileSnapshot {
   const originals = new Map(complete.records.map((record) => [record.id, record]))
+  const { protectedManual: _checks, ...snapshot } = preview as TableBaseline
   return {
-    ...preview,
+    ...snapshot,
     records: preview.records.map((record) => {
       const original = originals.get(record.id)
-      return original
-        ? {
-            ...record,
-            rawContent: record.rawContent ?? original.rawContent,
-            manualContent: record.manualContent ?? original.manualContent
-          }
-        : record
+      if (!original) return record
+      const replaced = record.manualContent !== undefined && record.manualContent !== original.manualContent
+      if (replaced) verifyTableReplacement(original, record.manualContent!)
+      return {
+        ...record,
+        rawContent: replaced ? undefined : (record.rawContent ?? original.rawContent),
+        manualContent: record.manualContent ?? original.manualContent
+      }
     })
   }
 }
@@ -83,7 +117,9 @@ export function mergeTableImport(proposed: MobileSnapshot, current?: MobileSnaps
       if (!equal(strip(old), strip(next!))) fail()
       if ('sourceType' in old) {
         const record = next as MobileSnapshot['records'][number]
-        const touched = record.manualContent !== undefined
+        const touched = record.manualContent !== undefined || tableDateChanged(old, record)
+        // Table rows were matched by unique name before staging. Explicit ID deltas
+        // retain their original source, order and metadata checks above.
         if (touched && old.sourceType !== 'manual') fail()
         if (
           !touched &&

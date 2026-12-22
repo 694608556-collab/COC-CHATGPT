@@ -2,6 +2,17 @@ import { fetchRecord } from '../data/network'
 import type { LogbookPort } from '../data/native'
 import type { SessionRecord } from '../../../src/shared/types'
 
+export type FetchControl = {
+  signal?: AbortSignal
+  confirmMedia?: (name: string) => boolean | Promise<boolean>
+  confirmDifference?: (name: string, warning: string) => Promise<boolean>
+  onCommitting?: () => void
+}
+
+export function checkFetchActive(signal?: AbortSignal): void {
+  if (signal?.aborted) throw new DOMException('检测已取消，本批未保存。', 'AbortError')
+}
+
 /** 单批正文获取的内存内进度，不表示已写入数据库。 */
 export interface FetchProgress {
   /** 已完成下载及解析的场次数；number，包含正常返回的失败结果。 */
@@ -24,7 +35,7 @@ export interface FetchProgress {
 export async function fetchRecords(
   port: Pick<LogbookPort, 'fetchLog'>,
   records: readonly SessionRecord[],
-  options: {
+  options: FetchControl & {
     /** 内部网络／解析流水线槽位数；不是界面设置。 */
     concurrency?: 2 | 3 | 4 | 6 | 8 | 12
     /** 只读进度通知，不应执行持久化。 */
@@ -57,12 +68,13 @@ export async function fetchRecords(
   options.onProgress?.({ ...progress })
   /** @returns 消费一个固定槽位；意外失败后停止领取新目标，但等待其他在途任务收尾。 */
   async function run() {
-    while (!rejected && cursor < records.length) {
+    while (!rejected && !options.signal?.aborted && cursor < records.length) {
       const index = cursor++
       try {
         const next = await (options.fetchAndStage
           ? options.fetchAndStage(records[index]!)
-          : fetchRecord(port, records[index]!))
+          : fetchRecord(port, records[index]!, options.confirmMedia, records.length === 1 && !options.signal ? options.confirmDifference : undefined))
+        checkFetchActive(options.signal)
         await options.stageResult?.(next)
         const visible = options.releaseBodies
           ? (({ rawContent, manualContent, ...metadata }) => metadata)(next)
@@ -81,5 +93,6 @@ export async function fetchRecords(
   }
   await Promise.all(Array.from({ length: Math.min(concurrency, records.length) }, () => run()))
   if (rejected) throw reason
+  checkFetchActive(options.signal)
   return result
 }

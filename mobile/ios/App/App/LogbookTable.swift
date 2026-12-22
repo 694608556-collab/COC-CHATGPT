@@ -352,7 +352,7 @@ final class LogbookTableSession {
         if text.isEmpty { return }
         let trimmed = trim(text)
         guard let url = URLComponents(string: trimmed), let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme),
-              url.host?.lowercased() == "log.weizaima.com", (url.user ?? "").isEmpty, (url.password ?? "").isEmpty,
+              ["log.weizaima.com", "log.dice.zone"].contains(url.host?.lowercased() ?? ""), (url.user ?? "").isEmpty, (url.password ?? "").isEmpty,
               url.port == nil || (scheme == "http" && url.port == 80) || (scheme == "https" && url.port == 443),
               let key = url.queryItems?.first(where: { $0.name == "key" })?.value, !trim(key).isEmpty,
               url.percentEncodedFragment == nil || url.percentEncodedFragment?.removingPercentEncoding != nil else { throw LogbookFailure("表格含无效海豹链接、来源或key。") }
@@ -381,7 +381,9 @@ final class LogbookTableSession {
         try Self.validateLink(link)
         let date = previewDate, nameBytes = Data(name.utf8)
         if currentModule == nil || currentModuleName != nameBytes {
-            let existing = try index.rows("SELECT value,position,changed FROM entities WHERE kind='modules' AND name=? ORDER BY position LIMIT 1", [Self.indexKey(name)]).first
+            let existingModules = try index.rows("SELECT value,position,changed FROM entities WHERE kind='modules' AND name=? ORDER BY position LIMIT 2", [Self.indexKey(name)])
+            if existingModules.count > 1 { try note("warnings", name + "：存在同名模组，将按列表中第一个模组导入。") }
+            let existing = existingModules.first
             currentModuleName = nameBytes
             if let existing {
                 let value = try logbookObject(index.unpack(existing[0]!))
@@ -412,13 +414,32 @@ final class LogbookTableSession {
         let moduleID = module["id"] as! String, manual = row["manualContent"] as? String
         let explicit = manual?.unicodeScalars.contains(where: { !Self.whitespace($0) }) == true
         var matching: [[String?]] = []
-        if explicit { matching = try index.rows("SELECT value,position,changed FROM entities WHERE kind='records' AND module=? AND name=? AND source='manual'" + (link.isEmpty ? "" : " AND link=?") + " ORDER BY position LIMIT 2", [moduleID, Self.indexKey(sessionName)] + (link.isEmpty ? [] : [Self.indexKey(link)])) }
-        if matching.count == 1 {
-            let found = matching[0]; var record = try logbookObject(index.unpack(found[0]!)); record["updatedAt"] = date
+        let dateOnly = !explicit && link.isEmpty && (row["playDate"] as? String)?.isEmpty == false
+        if (explicit || dateOnly) && !sessionName.isEmpty {
+            matching = try index.rows("SELECT value,position,changed,manual FROM entities WHERE kind='records' AND module=? AND name=? ORDER BY position LIMIT 2", [moduleID, Self.indexKey(sessionName)])
+        }
+        if matching.count > 1 {
+            if dateOnly { throw LogbookFailure(sessionName + "：存在多个同名场次，无法单独更新日期。") }
+            try note("warnings", sessionName + "：存在多个同名场次，保留原文并另存为新场次。")
+        }
+        if matching.count == 1, let found = matching.first {
+            var record = try logbookObject(index.unpack(found[0]!))
+            guard record["sourceType"] as? String == "manual", link.isEmpty || link == record["link"] as? String else {
+                throw LogbookFailure(sessionName + "：同名场次为在线来源或来源不同，请先核对。")
+            }
+            if dateOnly, record["dateSource"] as? String == "manual", record["playDate"] as? String == row["playDate"] as? String {
+                skipped += 1; try note("names", name + " / " + sessionName)
+                try note("warnings", sessionName + "：日期未变，已保留原文。"); return
+            }
+            record["updatedAt"] = date
             if let playDate = row["playDate"] as? String, !playDate.isEmpty { record["playDate"] = playDate; record["dateSource"] = "manual" }
-            record["manualContent"] = manual!; try LogbookValidation.record(record)
-            try put("records", record, position: Int(found[1]!)!, changed: found[2] == "1" ? 1 : 2, manual: manual)
-            updated += 1; try note("names", name + " / " + (record["name"] as! String)); try note("warnings", (record["name"] as! String) + "：将更新已有同名手动场次正文，确认后生效。")
+            var candidate = explicit ? manual : nil
+            if dateOnly, let pending = found[3] { candidate = try index.unpackString(pending) }
+            if let candidate { record["manualContent"] = candidate }
+            try LogbookValidation.record(record)
+            try put("records", record, position: Int(found[1]!)!, changed: found[2] == "1" ? 1 : 2, manual: candidate)
+            updated += 1; try note("names", name + " / " + sessionName)
+            try note("warnings", sessionName + "：将更新已有同名手动场次" + (explicit ? "正文" : "日期") + "，确认后生效。")
             return
         }
         if !link.isEmpty, try index.count("SELECT EXISTS(SELECT 1 FROM entities WHERE kind='records' AND module=? AND link=?)", [moduleID, Self.indexKey(link)]) > 0 {
@@ -489,6 +510,17 @@ final class LogbookTableSession {
                 try LogbookCapacity.require(available: self.available, additional: 0)
             }
             guard added + updated > 0 else { throw LogbookFailure("没有可新增的有效数据。") }
+            // Check only existing rows that actually replace a body. Date
+            // patches and appends need no old text. writeManual repeats the
+            // same validation under authorization and revision checks.
+            if updated > 0 {
+                try index.each("SELECT id,manual FROM entities WHERE kind='records' AND changed=2 AND manual IS NOT NULL") { row in
+                    guard let id = row[0], let manual = row[1] else { throw LogbookFailure("缺失待核对的手动正文。") }
+                    let previous = try store.bodyText(id)
+                    _ = try LogbookBackupJSON.replacingManual(Data(previous.utf8), manual: self.index.unpackString(manual))
+                }
+                try store.check(expected)
+            }
             try index.execute("COMMIT")
         } catch { try? index.execute("ROLLBACK"); throw error }
         try index.freeze(); candidateProof = proof

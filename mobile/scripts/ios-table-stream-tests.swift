@@ -44,6 +44,23 @@ extension IOSNativeChecks {
     }
 
     static func tableRecordKernelChecks(root: URL, fixture: LogbookJSON) throws {
+        let originalPrefix = "桥: 01-01 18:02:05\r\n"
+        let oldMessage = "钥匙😀"
+        func oldDraft(_ edited: Bool) throws -> Data {
+            var raw: LogbookJSON = ["manualFormat":"qq", "before":originalPrefix, "separator":""]
+            if edited { raw["__logbook110"] = ["version":1] }
+            let message: LogbookJSON = ["displayName":"桥","text":oldMessage,"raw":raw]
+            let normalized: LogbookJSON = ["parserVersion":2, "messages":[message]]
+            return try logbookData(["manualContent":originalPrefix + oldMessage, "rawContent":normalized])
+        }
+        let replacedDraft = try LogbookBackupJSON.replacingManual(oldDraft(false), manual:"新文")
+        try require(try logbookObject(replacedDraft)["rawContent"] == nil, "proven old parse removed")
+        let keptDraft = try LogbookBackupJSON.replacingManual(oldDraft(true), manual:originalPrefix + oldMessage)
+        try require(try logbookObject(keptDraft)["rawContent"] != nil, "same source preserves edits")
+        var rejectedDraft = false
+        do { _ = try LogbookBackupJSON.replacingManual(oldDraft(true), manual:"新文") }
+        catch { rejectedDraft = true }
+        try require(rejectedDraft, "manual replacement cannot overwrite an edited draft")
         let directory = root.appendingPathComponent("native-record-kernel-public")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -388,6 +405,29 @@ extension IOSNativeChecks {
         let saved = try store.rows("SELECT body FROM records WHERE json_extract(metadata,'$.name')='同名'")
         try require(saved.count == 1 && logbookObject(saved[0][0])["manualContent"] as? String == "最终正文\n😀\u{0000}完整", "table final complete manual content")
         try require(Array(try store.rows("SELECT id,body FROM records ORDER BY position").prefix(originalBodies.count)) == originalBodies, "table import preserves every previous body byte")
+
+        // A synthetic, previously edited manual draft. Only the isolated test
+        // row is used; restore its exact bytes before the other stream checks.
+        do {
+            let savedID = try store.rows("SELECT id FROM records WHERE json_extract(metadata,'$.name')='同名'")[0][0]
+            let oldText = "旧文"
+            let origin: LogbookJSON = ["manualFormat": "plain", "separator": "", "__logbook110": ["version": 1]]
+            let entry: LogbookJSON = ["text": oldText, "displayName": "未署名", "raw": origin]
+            let raw: LogbookJSON = ["parserVersion": 2, "messages": [entry]]
+            let edited = try logbookText(["manualContent": oldText, "rawContent": raw])
+            try store.execute("UPDATE records SET body=? WHERE id=?", [edited, savedID])
+            defer { try? store.execute("UPDATE records SET body=? WHERE id=?", [saved[0][0], savedID]) }
+            let same = try owner()
+            _ = try preview(frame(row("公开新团", "同名", oldText)), same)
+            try same.close()
+            let collision = try owner()
+            var conflict = false
+            do { _ = try preview(frame(row("公开新团", "同名", "另一段正文")), collision) }
+            catch { conflict = error.localizedDescription.contains("本地编辑") }
+            try collision.close()
+            try require(conflict, "stream preview detects an edited manual draft before confirmation")
+            try require(try store.revision() == 2 && store.bodyText(savedID) == edited, "preview left draft and revision unchanged")
+        }
 
         print("TABLE_STAGE duplicates, integrity, authorization and rollback")
         let duplicate = try owner()

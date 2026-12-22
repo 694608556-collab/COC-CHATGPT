@@ -58,7 +58,7 @@ export interface LogbookPort extends BackupStreamPort, TableStreamPort {
     streamNonce?: string
   }): Promise<import('./body-search-stream').NativeSearchSource>
   beginFetchBatch?(options: { ids: string[]; expectedRevision: number }): Promise<{ id: string }>
-  stageFetchResult?(options: { batchId: string; id: string }): Promise<void>
+  stageFetchResult?(options: { batchId: string; id: string; preserveRecord?: boolean }): Promise<void | {preserved: boolean}>
   finishFetchBatch?(options: { id: string }): Promise<{ revision: number; exportedAt: string }>
   cancelFetchBatch?(options: { id: string }): Promise<void>
   /** @param options - 当前版本及完整 UTF-8 总长/摘要。 @returns 单次私有上传标识，使用实际可用空间，不写业务。 */

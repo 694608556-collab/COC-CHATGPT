@@ -24,6 +24,13 @@ const lines = [
   ...rows.map((item) => '| ' + item.name + ' | ' + item.version + ' | ' + item.license + ' |'),
   '',
   'Electron bundles Chromium and Node.js components; keep their upstream notices with release artifacts.',
+  '',
+  '## Star atlas header',
+  '',
+  'The investigator card and annual report images use a four-point star adapted from',
+  '[4 Point Stars by Steve Schoger](https://heropatterns.com/), licensed under',
+  '[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).',
+  'The star was recolored, scaled and arranged in a custom constellation.',
   ''
 ]
 fs.writeFileSync(path.join(root, 'THIRD_PARTY_NOTICES.md'), lines.join('\n'), 'utf8')

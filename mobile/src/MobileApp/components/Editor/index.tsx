@@ -13,6 +13,7 @@ import {
 import { ManualPreview } from '../../../../../src/shared/LogbookTools'
 import type { ManualFormat } from '../../../../../src/shared/logbook'
 import type { Edit } from '../../../data/edit'
+import { characterDraft, moduleDraft } from '../../../data/character-links'
 import type { MobileSnapshot } from '../../../data/types'
 import { RemoveButton } from '../RemoveButton'
 import { CharacterSuggest } from './components/CharacterSuggest'
@@ -29,7 +30,7 @@ export function Editor(props: {
   initial: Edit
   snapshot: MobileSnapshot
   busy: boolean
-  onSave(edit: Edit, format?: ManualFormat): Promise<void>
+  onSave(edit: Edit, format?: ManualFormat, fetchAfter?:boolean, names?:string[]): Promise<void>
   onClose(): void
   onConfirm(message: string): Promise<boolean>
   toolbarTarget: HTMLElement | null
@@ -45,11 +46,19 @@ export function Editor(props: {
     const initial =
       props.initial.kind === 'record'
         ? { ...props.initial, value: { ...props.initial.value, rawContent: undefined } }
-        : props.initial
+        : props.initial.kind === 'character'
+          ? { ...props.initial, value: characterDraft(props.initial.value, props.snapshot.modules) }
+          : {
+              ...props.initial,
+              value: moduleDraft(props.initial.value, props.initial.value, props.snapshot.characters),
+              fromCleanDraft: true
+            }
     return JSON.parse(JSON.stringify(initial))
   })
   const [draft, setDraft] = useState<Edit>(original)
+  const [fetchAfter, setFetchAfter] = useState(original.kind === 'record' && !original.value.createdAt)
   const [format, setFormat] = useState<ManualFormat>()
+  const [manualNames, setManualNames] = useState<string[]>()
   const [error, setError] = useState('')
   const [importIssues, setImportIssues] = useState(props.importSummary?.issues ?? [])
   const [importReminder, setImportReminder] = useState(0)
@@ -257,7 +266,7 @@ export function Editor(props: {
     )
   }
   function module(value: ModuleRecord) {
-    setDraft({ kind: 'module', value })
+    setDraft({ kind: 'module', value, fromCleanDraft: true })
   }
   function record(value: SessionRecord) {
     setDraft({ kind: 'record', value })
@@ -304,9 +313,42 @@ export function Editor(props: {
   )
   return (
     <section className="panel editor" ref={editor}>
-      <h2 ref={heading} tabIndex={-1}>
-        {title}
-      </h2>
+      {c ? (
+        <div className="card-editor-heading">
+          <h2 ref={heading} tabIndex={-1}>
+            {title}
+          </h2>
+          <div className="card-edition-actions">
+            <SelectField
+              label="角色规则版次"
+              disabled={props.busy}
+              value={String(c.edition)}
+              onChange={async (value) => {
+                if (
+                  await props.onConfirm(
+                    '按已有规则转换属性及派生值，保留手填伤害加值和另一版属性快照。继续？'
+                  )
+                ) {
+                  const converted = convertCharacterEdition(c, Number(value) as 6 | 7)
+                  character({
+                    ...converted,
+                    occupationFormula: c.occupationFormula,
+                    derived: { ...converted.derived, db: c.derived.db }
+                  })
+                }
+              }}
+              options={[
+                { value: '6', label: '第六版' },
+                { value: '7', label: '第七版' }
+              ]}
+            />
+          </div>
+        </div>
+      ) : (
+        <h2 ref={heading} tabIndex={-1}>
+          {title}
+        </h2>
+      )}
       <p className="muted">保存后更新本机数据；取消不会改变已保存数据。</p>
       {props.importSummary && c && (
         <section className="notice" aria-label="七版角色卡导入说明">
@@ -341,7 +383,7 @@ export function Editor(props: {
           }
           setError('')
           void props
-            .onSave(draft, format)
+            .onSave(draft, format,fetchAfter, format === 'organized' ? manualNames : undefined)
             .catch((e) => setError(e instanceof Error ? e.message : '保存失败，请重试。'))
         }}
       >
@@ -506,38 +548,17 @@ export function Editor(props: {
                     text={draft.value.manualContent ?? ''}
                     format={format ?? 'auto'}
                     onFormat={setFormat}
+                    names={manualNames} onNames={setManualNames}
                   />
                 </>
               ) : (
-                field('海豹日志链接', draft.value.link ?? '', (link) => record({ ...draft.value, link }))
+                <>{field('海豹日志链接', draft.value.link ?? '', (link) => record({ ...draft.value, link }))}
+                {!draft.value.createdAt&&<label className="check-row"><input type="checkbox" checked={fetchAfter} onChange={e=>setFetchAfter(e.target.checked)}/>保存时联网获取完整正文</label>}</>
               )}
             </>
           )}
           {c && (
             <>
-              <SelectField
-                label="角色规则版次"
-                disabled={props.busy}
-                value={String(c.edition)}
-                onChange={async (value) => {
-                  if (
-                    await props.onConfirm(
-                      '按已有规则转换属性及派生值，保留手填伤害加值和另一版属性快照。继续？'
-                    )
-                  ) {
-                    const converted = convertCharacterEdition(c, Number(value) as 6 | 7)
-                    character({
-                      ...converted,
-                      occupationFormula: c.occupationFormula,
-                      derived: { ...converted.derived, db: c.derived.db }
-                    })
-                  }
-                }}
-                options={[
-                  { value: '6', label: '第六版' },
-                  { value: '7', label: '第七版' }
-                ]}
-              />
               <h3>模组归属</h3>
               {props.snapshot.modules.map((m) => (
                 <label className="check" key={m.id}>

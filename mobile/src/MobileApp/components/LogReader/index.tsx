@@ -1,3 +1,4 @@
+import { useTapPair } from '../../useTapPair'
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { useVisibleViewport } from '../../useVisibleViewport'
@@ -5,7 +6,9 @@ import { EditOptions } from '../../../../../src/shared/LogbookTools'
 import { groupMessages, sourceMessageForEdit } from '../../../../../src/shared/log-filter'
 import type { LogAction } from '../../../../../src/shared/logbook'
 import type { FilterPreset, SessionRecord } from '../../../../../src/shared/types'
-import { compileBodyQuery, matchRanges, recordMessages, searchExcerpt } from '../../../data/search'
+import { useReader, usePagePosition, ReaderToolbar, ReaderSheet } from '../../../../../src/shared/ReaderCompanion'
+import { saveTextImage } from '../../../long-image'
+import { compileBodyQuery, matchRanges, searchExcerpt } from '../../../data/search'
 import { SystemMessage } from '../SystemMessage'
 import { SearchInput } from '../SearchInput'
 
@@ -53,6 +56,7 @@ function Highlight({ text, query }: { text: string; query: string }) {
 export function LogReader(props: {
   record: SessionRecord
   initialQuery?: string
+  focusMessageId?: string
   preset: FilterPreset
   busy: boolean
   revision: number
@@ -69,7 +73,9 @@ export function LogReader(props: {
   onExport(filters: FilterPreset): void
   onExportMore(filters: FilterPreset): void
 }) {
-  const filters = props.preset
+  const taps = useTapPair()
+  const reader = useReader(props.record, props.preset, props.initialQuery, props.focusMessageId)
+  const { messages, filters } = reader
   const [bodyDraft, setBodyDraft] = useState<{
     id: string
     text: string
@@ -141,11 +147,10 @@ export function LogReader(props: {
   const [page, setPage] = useState(0)
   const [selectedHit, setSelectedHit] = useState<number | null>(null)
   const [resultPage, setResultPage] = useState(0)
-  const [jumpRequest, setJumpRequest] = useState<{ index: number; serial: number }>()
+  const [jumpRequest, setJumpRequest] = useState<{ index: number; serial: number; resume?: boolean }>()
   const messageNodes = useRef(new Map<number, HTMLElement>())
   const needle = submittedQuery.trim()
   const matcher = useMemo(() => compileBodyQuery(needle), [needle])
-  const messages = useMemo(() => recordMessages(props.record, filters), [props.record, filters])
   const hits = useMemo(
     () =>
       needle
@@ -173,6 +178,13 @@ export function LogReader(props: {
   useLayoutEffect(() => {
     if (!jumpRequest) window.scrollTo(0, 0)
   }, [props.record.id, currentPage])
+  const [targetId, setTargetId] = useState<string>()
+  usePagePosition(reader, true, currentPage, !!needle, (index, highlight) => {
+    initialJump.current = false
+    setTargetId(highlight ? messages[index]?.id : undefined)
+    setPage(Math.floor(index / 100))
+    setJumpRequest((previous) => ({ index, serial: (previous?.serial ?? 0) + 1, resume: !highlight }))
+  })
   const resultPages = Math.max(1, Math.ceil(hits.length / 20))
   const hasBody = !!props.record.rawContent || props.record.manualContent !== undefined
   function resetSearchPosition() {
@@ -201,6 +213,7 @@ export function LogReader(props: {
   function jump(hit: number) {
     const index = hits[hit]
     if (index === undefined) return
+    setTargetId(undefined)
     setSelectedHit(hit)
     setResultPage(Math.floor(hit / 20))
     setPage(Math.floor(index / 100))
@@ -217,7 +230,7 @@ export function LogReader(props: {
     const node = messageNodes.current.get(jumpRequest.index)
     if (node) {
       node.focus({ preventScroll: true })
-      node.scrollIntoView({ block: 'center', behavior: 'auto' })
+      node.scrollIntoView({ block: jumpRequest.resume ? 'start' : 'center', behavior: 'auto' })
     }
   }, [jumpRequest, currentPage])
   return (
@@ -230,10 +243,10 @@ export function LogReader(props: {
         <button disabled={props.busy || !hasBody} onClick={props.onOrganize}>
           正文整理
         </button>
-        <button className="primary" disabled={props.busy || !hasBody} onClick={() => props.onExport(filters)}>
+        <button className="primary" disabled={props.busy || !hasBody} onClick={() => props.onExport(reader.active)}>
           导出 TXT
         </button>
-        <button disabled={props.busy || !hasBody} onClick={() => props.onExportMore(filters)}>
+        <button disabled={props.busy || !hasBody} onClick={() => props.onExportMore(reader.active)}>
           更多导出格式
         </button>
       </div>
@@ -322,6 +335,8 @@ export function LogReader(props: {
       )}
       {hasBody && (
         <>
+          <ReaderToolbar reader={reader} onScope={() => { initialJump.current = !!needle; resetSearchPosition() }} />
+          <ReaderSheet reader={reader} saveImage={saveTextImage} onEdit={beginBodyEdit} />
           <form
             className="reader-search"
             onSubmit={(e) => {
@@ -346,7 +361,7 @@ export function LogReader(props: {
             <section className="panel search-results" aria-label="搜索结果">
               <p role="status">
                 匹配 {hits.length} 条{selectedHit !== null ? ' · 当前第 ' + (selectedHit + 1) + ' 条' : ''}
-                。按当前过滤条件搜索。
+                {reader.complete ? '。已包含隐藏内容。' : '。按当前过滤条件搜索。'}
               </p>
               {!hits.length ? (
                 <p>没有找到匹配内容，可修改关键词，或到数据与设置调整隐藏规则。</p>
@@ -412,7 +427,7 @@ export function LogReader(props: {
             正文共 {messages.length} {props.record.rawContent ? '条' : '行'} · 每页最多 100
             条。搜索跳转保留上下文，图片链接未离线下载。
           </p>
-          <div className="messages">
+          <div className="messages" {...reader.content}>
             {groups.map(({ first, rows }) => {
               const parts = rows.map((message, offset) => {
                 const index = first + offset
@@ -420,6 +435,10 @@ export function LogReader(props: {
                   <article
                     tabIndex={0}
                     aria-label="双击编辑正文"
+                    {...taps.track}
+                    onClick={(event) => {
+                      if (taps.matched(message.id, event)) beginBodyEdit(message.id)
+                    }}
                     onDoubleClick={() => beginBodyEdit(message.id)}
                     onKeyDown={(event) => {
                       if (event.key === 'Enter') {
@@ -427,10 +446,12 @@ export function LogReader(props: {
                         beginBodyEdit(message.id)
                       }
                     }}
+                    {...reader.attributes(message.id)}
+                    data-message-id={message.id}
                     data-message-index={index}
                     className={
                       (rows.length === 1 ? 'message' : 'message-part') +
-                      (selectedHit !== null && hits[selectedHit] === index ? ' search-target' : '')
+                      ((selectedHit !== null && hits[selectedHit] === index) || targetId === message.id ? ' search-target' : '')
                     }
                     key={index}
                     ref={(node) => {

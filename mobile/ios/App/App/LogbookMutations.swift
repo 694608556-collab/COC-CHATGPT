@@ -46,12 +46,17 @@ enum LogbookMutations {
             guard (try LogbookValidation.ids(modules)).contains(value["moduleId"] as! String) else { throw LogbookFailure("所属模组不存在。") }
             var records = data["records"] as! [LogbookJSON]
             let old = records.first { $0["id"] as? String == value["id"] as? String }
-            let unchanged = old != nil && old?["sourceType"] as? String == value["sourceType"] as? String && (old?["link"] as? String ?? "") == (value["link"] as? String ?? "")
+            let unchanged = old.map { LogbookValidation.sameRecordSource($0, value) } ?? false
             if value["sourceType"] as? String == "online" {
-                if !unchanged {
-                    guard let link = value["link"] as? String, let url = URLComponents(string: link), url.host == "log.weizaima.com", ["http", "https"].contains(url.scheme ?? ""), url.user == nil, url.password == nil, url.port == nil, url.queryItems?.contains(where: { $0.name == "key" && !($0.value ?? "").isEmpty }) == true else { throw LogbookFailure("请输入包含 key 参数的完整海豹日志网址。") }
+                let link = value["link"] as? String
+                if !unchanged && LogbookValidation.seaIdentity(link) == nil {
+                    throw LogbookFailure("请输入包含 key 参数的完整海豹日志网址。")
                 }
-                guard !records.contains(where: { $0["id"] as? String != value["id"] as? String && $0["moduleId"] as? String == value["moduleId"] as? String && $0["link"] as? String == value["link"] as? String }) else { throw LogbookFailure("同一模组已有此来源链接。") }
+                guard !records.contains(where: {
+                    $0["id"] as? String != value["id"] as? String &&
+                    $0["moduleId"] as? String == value["moduleId"] as? String &&
+                    LogbookValidation.sameSeaLog($0["link"] as? String, link)
+                }) else { throw LogbookFailure("同一模组已有此来源链接。") }
                 value.removeValue(forKey: "manualContent")
             }
             if let old {
@@ -61,6 +66,17 @@ enum LogbookMutations {
             }
             value["updatedAt"] = logbookNow(); replace(&records, value); data["records"] = records
         } else { throw LogbookFailure("不支持此编辑类型。") }
+    }
+    private static func tableDateChange(_ old: LogbookJSON, _ next: LogbookJSON) -> Bool {
+        guard next["dateSource"] as? String == "manual", next["manualContent"] == nil,
+              let value = next["playDate"] as? String, value.count == 10,
+              value.range(of: "^[1-9][0-9]{3}-[0-9]{2}-[0-9]{2}$", options: .regularExpression) != nil,
+              value != old["playDate"] as? String || old["dateSource"] as? String != "manual" else { return false }
+        let parts = value.split(separator: "-").compactMap { Int($0) }
+        guard parts.count == 3 else { return false }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        return DateComponents(year: parts[0], month: parts[1], day: parts[2]).isValidDate(in: calendar)
     }
     /// A table may append entities/participants and explicitly update manual text, never replace old bodies.
     /// The caller validates the complete merged graph before writing anything.
@@ -87,7 +103,7 @@ enum LogbookMutations {
                 guard let index = positions[id] else { throw LogbookFailure("差量更新目标不存在。") }
                 var a = rows[index], b = value
                 if kind == "records" {
-                    guard a["sourceType"] as? String == "manual", value["manualContent"] is String, value["rawContent"] == nil else { throw LogbookFailure("只能明确更新手动正文。") }
+                    guard a["sourceType"] as? String == "manual", value["manualContent"] is String || tableDateChange(a, value), value["rawContent"] == nil else { throw LogbookFailure("只能明确更新手动正文。") }
                 }
                 for key in ignored { a.removeValue(forKey: key); b.removeValue(forKey: key) }
                 guard try logbookData(a) == logbookData(b) else { throw LogbookFailure("非导入字段已变化。") }
@@ -116,7 +132,7 @@ enum LogbookMutations {
                 var a = old, b = next
                 var ignored: [String] = []
                 if kind == "modules" { ignored = ["kps", "pairs"] }
-                if kind == "records", next["manualContent"] != nil {
+                if kind == "records", next["manualContent"] != nil || tableDateChange(old, next) {
                     guard old["sourceType"] as? String == "manual" else { throw LogbookFailure("表格不得覆盖在线正文。") }
                     ignored = ["manualContent", "updatedAt", "playDate", "dateSource"]
                 }

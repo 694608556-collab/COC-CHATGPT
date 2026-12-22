@@ -444,10 +444,15 @@ main {
   display: flex;
   background: var(--panel);
   border-top: 1px solid var(--line);
-  padding: 12px 8px;
+  /* Leave a 2 px gutter beyond the 10 px navigation zones at both edges. */
+  padding: 12px;
   /* Keep the existing 12 px home-gesture strip outside the navigation buttons. */
   padding-bottom: calc(12px + env(safe-area-inset-bottom, 0px));
   z-index: 10;
+}
+:root[data-platform='ios'] .bottom-nav {
+  padding-left: max(12px, env(safe-area-inset-left, 0px));
+  padding-right: max(12px, env(safe-area-inset-right, 0px));
 }
 .bottom-nav[hidden] {
   display: none;
@@ -482,15 +487,27 @@ html[data-platform='ios'] .combo-field:focus-within > .inline-name-options {
   margin-top: 64px;
 }
 .bottom-nav button {
+  position: relative;
   flex: 1;
   min-width: 0;
-  padding: 3px 8px;
+  outline-width: 0;
+  padding: 3px 1px;
+  white-space: nowrap;
   line-height: 1.2;
   border: 0;
   border-radius: 9px;
   background: none;
-  font-size: calc(12px * var(--display-scale, 1));
+  font-size: min(calc(12px * var(--display-scale, 1)), calc(5vw - 2px));
   color: var(--muted);
+}
+/* Show keyboard focus inside the tab without shadows, layout changes or an extra hit target. */
+.bottom-nav button:focus-visible::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border: 2px solid var(--accent);
+  border-radius: inherit;
+  pointer-events: none;
 }
 .bottom-nav button > span {
   display: block;
@@ -676,7 +693,24 @@ html[data-platform='ios'] .combo-field:focus-within > .inline-name-options {
 .check input {
   width: 18px;
   height: 18px;
-  margin-right: 8px;
+  margin: 0 8px 0 0;
+}
+.editor .check-row {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  column-gap: 8px;
+  font-size: calc(12px * var(--display-scale, 1));
+  line-height: 1.5;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.editor .check-row > input[type='checkbox'] {
+  flex: 0 0 16px;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  padding: 0;
 }
 .message {
   background: var(--panel);
@@ -993,8 +1027,19 @@ input[type='checkbox']:checked::after {
     grid-template-columns: repeat(auto-fit, minmax(100px, 1fr));
   }
 }
+.skill-editor-grid .skill-edit-row,
+.item-editor-grid .item-edit-row {
+  /* The text field still needs room in a three-column editor on small phones. */
+  --remove-size: 36px;
+}
+@media (min-width: 500px) {
+  .skill-editor-grid .skill-edit-row,
+  .item-editor-grid .item-edit-row {
+    --remove-size: 44px;
+  }
+}
 .skill-editor-grid .skill-edit-row {
-  grid-template-columns: minmax(0, 1fr) 28px;
+  grid-template-columns: minmax(0, 1fr) var(--remove-size);
   padding: 6px;
   border: 1px solid var(--line);
   border-radius: 9px;
@@ -1073,7 +1118,7 @@ input[type='checkbox']:checked::after {
 .item-edit-row,
 .kp-edit-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 52px 28px;
+  grid-template-columns: minmax(0, 1fr) 52px var(--remove-size, 44px);
   gap: 5px;
   align-items: center;
   min-width: 0;
@@ -1095,10 +1140,10 @@ input[type='checkbox']:checked::after {
   padding: 6px 2px;
 }
 .item-edit-row {
-  grid-template-columns: minmax(0, 1fr) 28px;
+  grid-template-columns: minmax(0, 1fr) var(--remove-size, 44px);
 }
 .kp-edit-row {
-  grid-template-columns: auto minmax(0, 1fr) 28px;
+  grid-template-columns: auto minmax(0, 1fr) var(--remove-size, 44px);
 }
 .kp-edit-row .field {
   margin: 0;
@@ -1111,7 +1156,7 @@ input[type='checkbox']:checked::after {
 }
 .pair-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 28px;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) var(--remove-size, 44px);
   align-items: end;
   gap: 6px;
   margin-bottom: 8px;
@@ -1124,8 +1169,8 @@ input[type='checkbox']:checked::after {
   font-size: calc(13px * var(--display-scale, 1));
 }
 .neutral-delete {
-  width: 28px;
-  min-height: 32px;
+  width: var(--remove-size, 44px);
+  min-height: var(--remove-size, 44px);
   padding: 0;
   display: grid;
   place-items: center;
@@ -1139,7 +1184,7 @@ input[type='checkbox']:checked::after {
   color: var(--text);
 }
 .inline-add {
-  min-height: 30px;
+  min-height: 32px;
   font-size: calc(12px * var(--display-scale, 1));
   padding: 4px 8px;
   margin: 8px 0;
@@ -1521,7 +1566,7 @@ input[type='checkbox']:checked::after {
 }
 .module-actions button {
   font-size: calc(12px * var(--display-scale, 1));
-  min-height: 30px;
+  min-height: 32px;
   padding: 4px 7px;
 }
 .selecting-actions {
@@ -1842,36 +1887,36 @@ input[type='checkbox']:checked::after {
   line-height: 1.7;
 }
 
-/* iPad and wide iOS windows follow available width during rotation and Split View. */
+/* Large tablet windows follow available width during rotation and Split View. */
 @media (min-width: 768px) and (min-height: 600px) {
-  :root[data-platform='ios'] main,
-  :root[data-platform='ios'] .dialog-actions.editor-actions,
-  :root[data-platform='ios'] .operation-feedback {
+  :root main,
+  :root .dialog-actions.editor-actions,
+  :root .operation-feedback {
     max-width: 1120px;
     width: 100%;
   }
-  :root[data-platform='ios'] main {
+  :root main {
     padding-left: calc(24px + env(safe-area-inset-left, 0px));
     padding-right: calc(24px + env(safe-area-inset-right, 0px));
   }
-  :root[data-platform='ios'] .editor-actions {
+  :root .editor-actions {
     padding-left: 24px;
     padding-right: 24px;
   }
-  :root[data-platform='ios'] .restore-dialog {
+  :root .restore-dialog {
     max-width: 760px;
     max-height: calc(100vh - 48px);
   }
-  :root[data-platform='ios'] .confirm-dialog {
+  :root .confirm-dialog {
     max-width: 420px;
   }
-  :root[data-platform='ios'] .modal-backdrop {
+  :root .modal-backdrop {
     padding: max(24px, env(safe-area-inset-top, 0px)) max(24px, env(safe-area-inset-right, 0px))
       max(24px, env(safe-area-inset-bottom, 0px)) max(24px, env(safe-area-inset-left, 0px));
   }
 }
 @media (min-width: 1024px) and (min-height: 600px) {
-  :root[data-platform='ios'] .editor .basic-fields {
+  :root .editor .basic-fields {
     grid-template-columns: repeat(4, minmax(0, 1fr));
   }
 }
@@ -1920,3 +1965,185 @@ input[type='checkbox']:checked::after {
 .message-part:focus,
 .message-part.search-target { outline: 2px solid var(--accent); }
 .message-group .message-part p:last-child { margin-bottom: 0; }
+
+/* Keep the main reading commands in one row on phone widths at standard text size.
+   Large accessibility text is allowed to wrap, never clip. */
+@media (max-width: 520px) {
+  .reader-actions > button {
+    padding-inline: 4px;
+    padding-left: 4px;
+    padding-right: 4px;
+    margin-right: 3px;
+  }
+  .reader-actions > button:last-child { margin-right: 0 }
+}
+
+/* Keep the export actions aligned with their format picker. The full box
+   accepts taps, including the space above and below the visible outline. */
+.body-export-dialog .dialog-actions > button,
+.body-export-dialog .dropdown-field .dropdown-trigger,
+.body-export-dialog .ep-box .ep-row > button,
+.body-export-dialog .ep-box button.ep-reset {
+  position: relative;
+  isolation: isolate;
+  min-height: 44px;
+  height: auto;
+  padding-block: 9px;
+  line-height: 1.3;
+  font-size: .92rem;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  box-shadow: none;
+}
+.body-export-dialog .dialog-actions > button::before,
+.body-export-dialog .dropdown-field .dropdown-trigger::before,
+.body-export-dialog .ep-box .ep-row > button::before,
+.body-export-dialog .ep-box button.ep-reset::before {
+  content: '';
+  z-index: -1;
+  pointer-events: none;
+  position: absolute;
+  top: 6px;
+  bottom: 6px;
+  right: 0;
+  left: 0;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  border-radius: inherit;
+}
+.body-export-dialog .ep-box .ep-row button[aria-pressed='true'] {
+  background: transparent;
+  color: var(--accent);
+}
+.body-export-dialog .ep-box .ep-row button[aria-pressed='true']::before {
+  border-color: var(--accent);
+  background: var(--soft);
+}
+.body-export-dialog .dialog-actions .primary::before {
+  background: #6d45f5;
+  border-color: #6d45f5;
+}
+.body-export-dialog .dropdown-field .dropdown-trigger[aria-expanded='true'],
+.body-export-dialog .dropdown-field .dropdown-trigger:focus-visible {
+  box-shadow: none;
+}
+.body-export-dialog .dropdown-field .dropdown-trigger[aria-expanded='true']::before,
+.body-export-dialog .dropdown-field .dropdown-trigger:focus-visible::before,
+.body-export-dialog .ep-box .ep-row button:focus-visible::before,
+.body-export-dialog .dialog-actions button:focus-visible::before {
+  box-shadow: 0 0 0 3px var(--soft);
+  border-color: var(--accent);
+}
+.body-export-dialog .ep-box .ep-row button { flex: 1 1 auto; }
+.body-export-dialog .ep-box { padding-block: 6px; gap: 6px; }
+/* Avoid shrinking tiny glyphs further. Expand only within unoccupied padding. */
+.message-close,
+.neutral-delete {
+  position: relative;
+}
+.dialog-actions > button,
+.edit-actions > button,
+.module-actions > button,
+.inline-add {
+  position: relative;
+}
+.dialog-actions > button::after,
+.edit-actions > button::after,
+.module-actions > button::after,
+.inline-add::after {
+  position: absolute;
+  content: '';
+  top: -4px;
+  bottom: -4px;
+  left: 0;
+  right: 0;
+}
+.body-export-dialog .dialog-actions > button::after,
+.edit-actions.card-new-actions > button::after {
+  content: none;
+}
+.message-close::after,
+.search-clear::after {
+  position: absolute;
+  content: '';
+  top: -3px;
+  bottom: -3px;
+  left: -3px;
+  right: -3px;
+}
+.message-close::after {
+  top: -7px;
+  bottom: -7px;
+  left: -6px;
+  right: -6px;
+}
+@media (max-width: 499px) {
+  .skill-editor-grid .neutral-delete::after,
+  .item-editor-grid .neutral-delete::after {
+    content: '';
+    position: absolute;
+    top: -3px;
+    bottom: -3px;
+    left: -3px;
+    right: -3px;
+  }
+}
+.mobile-shell .reader-actions button,
+.mobile-shell .reader-actions + .entity-actions button,
+.mobile-shell .rc-bar > button {
+  min-width: 44px;
+  min-height: 32px;
+  position: relative;
+  padding-block: 4px;
+  line-height: 1.35;
+}
+.mobile-shell .rc-bar > button::after,
+.mobile-shell .reader-actions > button::after,
+.mobile-shell .reader-actions + .entity-actions > button::after {
+  content: '';
+  position: absolute;
+  top: -4px;
+  bottom: -4px;
+  left: 0;
+  right: 0;
+}
+@media (min-width: 350px) and (max-width: 379px) {
+  .mobile-shell .reader-actions > button {
+    font-size: calc(12px * var(--display-scale, 1));
+    padding-left: 3px;
+    padding-right: 3px;
+  }
+}
+
+/* The export title, fields, filter choices and footer share one inset. */
+.modal-backdrop .panel.body-export-dialog {
+  padding: 16px;
+}
+.body-export-dialog > .dialog-body {
+  margin-left: -3px;
+  margin-right: -3px;
+  padding: 0 3px;
+}
+.panel.recent-export .recent-saved-title {
+  align-items: flex-start;
+  margin-bottom: 2px;
+}
+.panel.recent-export .recent-saved-title p {
+  font-size: calc(13px * var(--display-scale, 1));
+  line-height: 1.45;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.panel.recent-export .recent-saved-title strong {
+  display: block;
+  color: var(--text);
+  font-weight: 600;
+  margin-bottom: 2px;
+}
+.panel.recent-export .dropdown-field {
+  margin: 0 0 6px;
+}
+@media (max-width: 360px) {
+  .modal-backdrop .panel.body-export-dialog { padding: 13px; }
+}

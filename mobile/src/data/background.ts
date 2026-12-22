@@ -216,11 +216,24 @@ export function prepareFetchUploadInBackground(
   channel?: FetchWorkerChannel,
   losslessTransfer = false,
   previous?: SessionRecord,
-  aliases?: SessionRecord[]
+  aliases?: SessionRecord[],
+  oldCount?: number,
+  guard?: import('../../../src/shared/record-health').BodyGuard,
+  allowMediaReplacement = false,
+  approvedDifference?: string
 ): Promise<FetchUpload> {
   // 当前只上传一场；即使界面已加载其他正文，也不能把它们复制进 Worker。
   return runJob(
-    { type: 'prepare-fetch-upload', snapshot: { ...snapshot, records: [] }, record, text, losslessTransfer, previous, aliases },
+    {
+      type: 'prepare-fetch-upload',
+      snapshot: { ...snapshot, records: [] },
+      record,
+      text,
+      losslessTransfer,
+      previous,
+      aliases,
+      oldCount, guard, allowMediaReplacement, approvedDifference
+    },
     channel
   )
 }
@@ -275,4 +288,28 @@ export function confirmTableInBackground(
 }
 export function releaseTableInBackground(id: string): Promise<void> {
   return runJob({ type: 'table-release', id })
+}
+
+/** Keep the full fallback bridge responsive. A single postMessage cloning 50k messages
+ * can itself block for hundreds of milliseconds even with parsing in the worker.
+ * Send one record per turn, validate the entire candidate once, then decode each
+ * canonical record separately. The native staged path is unchanged. */
+export async function prepareResponsiveEdit(snapshot: MobileSnapshot) {
+  if (snapshot.records.reduce((n,r)=>n+(r.rawContent?.messages.length||0),0)<4096)
+    return prepareInBackground(snapshot)
+  const header=await serializeInBackground({...snapshot,records:[]})
+  const records:string[]=[]
+  for(const record of snapshot.records)
+    records.push(await runJob<string>({type:'serialize-row',record}))
+  const checked=await runJob<{json:string;header:MobileSnapshot;records:string[]}>({type:'checked-sections',header,records})
+  if(checked.records.length!==records.length)throw new Error('待保存场次数量发生变化。')
+  let last=performance.now()
+  for(const row of checked.records){
+    if(performance.now()-last>8){
+      await new Promise(resolve=>setTimeout(resolve,0))
+      last=performance.now()
+    }
+    checked.header.records.push(JSON.parse(row))
+  }
+  return {snapshot:checked.header,json:checked.json}
 }

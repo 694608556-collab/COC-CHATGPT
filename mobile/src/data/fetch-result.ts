@@ -1,4 +1,6 @@
-import { parsePlayDate } from './sea-parser'
+import { hasLogEdits } from '../../../src/shared/logbook-identity'
+import { bodyGuard, refreshWarning, isSourceDifference, type BodyGuard } from '../../../src/shared/record-health'
+import { parsePlayDate, seaParseFailure } from './sea-parser'
 import type { NormalizedLog, SessionRecord } from '../../../src/shared/types'
 
 /**
@@ -7,7 +9,19 @@ import type { NormalizedLog, SessionRecord } from '../../../src/shared/types'
  * @param log - 已完整解码的正文。
  * @returns 含完整正文和成功状态的新场次。
  */
-export function withFetchedLog(record: SessionRecord, log: NormalizedLog): SessionRecord {
+export function withFetchedLog(
+  record: SessionRecord,
+  log: NormalizedLog,
+  oldCount = record.rawContent?.messages.length ?? 0,
+  previous: SessionRecord = record,
+  guard: BodyGuard | undefined = previous.rawContent && bodyGuard(previous.rawContent),
+  allowMediaReplacement = false,
+  approvedDifference?: string
+): SessionRecord {
+  const warning = refreshWarning(oldCount, log, guard, allowMediaReplacement)
+  if (warning && hasLogEdits(previous)) throw new Error(warning)
+  if (warning && !(isSourceDifference(warning) && approvedDifference === warning))
+    return { ...record, status: 'fetch_failed', lastError: warning }
   const date = parsePlayDate(log)
   return {
     ...record,
@@ -22,6 +36,6 @@ export function withFetchedLog(record: SessionRecord, log: NormalizedLog): Sessi
 }
 
 /** @param record - 原场次。 @returns 保留原正文的解析失败状态，不发布部分正文。 */
-export function withParseFailure(record: SessionRecord): SessionRecord {
-  return { ...record, status: 'fetch_failed', lastError: '响应不是有效的海豹日志正文；已有正文保留。' }
+export function withParseFailure(record: SessionRecord, error?: unknown): SessionRecord {
+  return { ...record, status: 'fetch_failed', lastError: seaParseFailure(error) }
 }

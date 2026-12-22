@@ -59,6 +59,8 @@ export type SnapshotJob =
   | { type: 'read'; json: string }
   | { type: 'read-overview'; json: string }
   | { type: 'checked-json'; json: string }
+  | { type: 'checked-sections'; header: string; records: string[] }
+  | { type: 'serialize-row'; record: MobileSnapshot['records'][number] }
   | { type: 'prepare'; snapshot: MobileSnapshot; measure?: boolean }
   | { type: 'prepare-upload'; snapshot: MobileSnapshot }
   | {
@@ -73,6 +75,10 @@ export type SnapshotJob =
       losslessTransfer?: boolean
       /** 当前场次的旧版编辑及当前模组的去重账号映射，作为只读依据，不直接上传。 */
       previous?: SessionRecord
+      oldCount?: number
+      guard?: import('../../../src/shared/record-health').BodyGuard
+      allowMediaReplacement?: boolean
+      approvedDifference?: string
       aliases?: SessionRecord[]
     }
   | { type: 'read-local'; source: ExportSource }
@@ -158,10 +164,19 @@ export function createSnapshotJobSession() {
       if (job.record.sourceType !== 'online' || !job.record.link) throw new Error('检测目标来源无效。')
       let record = job.record
       if (job.text !== undefined) {
+        let log
         try {
-          record = withFetchedLog(record, await decodeSeaResponse(job.text, record.link))
-        } catch {
-          record = withParseFailure(record)
+          log = await decodeSeaResponse(job.text, record.link)
+        } catch (error) {
+          record = withParseFailure(record, error)
+        }
+        if (log) {
+          record = withFetchedLog(
+            record,
+            log,
+            job.oldCount ?? job.previous?.rawContent?.messages.length,
+            job.previous, job.guard, job.allowMediaReplacement, job.approvedDifference
+          )
         }
         // 来源发生变化时中止整批提交，不把编辑冲突当作网络错误吞掉。
         if (record.status === 'valid' && (job.previous || job.aliases?.length))
@@ -258,6 +273,20 @@ export function createSnapshotJobSession() {
     if (job.type === 'preview-base64') return previewBackup(decodeBase64(job.base64))
     if (job.type === 'read-overview') return validateOverviewBytes(new TextEncoder().encode(job.json))
     if (job.type === 'read') return validateSnapshotBytes(new TextEncoder().encode(job.json))
+    if (job.type === 'serialize-row') return JSON.stringify(job.record)
+    if (job.type === 'checked-sections') {
+      const header = JSON.parse(job.header)
+      if (!header || !Array.isArray(header.records) || header.records.length)
+        throw new Error('场次传输头无效。')
+      header.records = job.records.map(row => JSON.parse(row))
+      // Use exactly the same whole-candidate validation and canonical bytes as regular edits.
+      const {snapshot} = await validateSnapshotBytes(encodeUtf8(JSON.stringify(header)))
+      return {
+        json: JSON.stringify(snapshot),
+        header: { ...snapshot, records: [] },
+        records: snapshot.records.map(row => JSON.stringify(row))
+      }
+    }
     if (job.type === 'checked-json') {
       const checked = await validateSnapshotBytes(new TextEncoder().encode(job.json))
       return JSON.stringify(checked.snapshot)

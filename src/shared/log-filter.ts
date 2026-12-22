@@ -1,12 +1,16 @@
 import type { FilterPreset, NormalizedLog, LogMessage, SessionRecord } from './types'
 import { accountOf, deletedAccount, isDeleted, memberKey, object, revisionOf } from './logbook-identity'
 import { isInvisible } from './logbook-manual'
+import { createRollContext, isUnmarkedRollCommand, simplifyRoll } from './dice-results'
 
 export interface RenderedLogMessage {
   id: string
   header: string
   text: string
   images: Array<{ url: string; alt?: string }>
+  /** A simplified private receipt must never regain sender metadata at export or share time. */
+  privateRoll?: boolean
+  reviewRoll?: boolean
 }
 
 /** Format exact local calendar fields while reusing a Date and identical displayed minutes.
@@ -63,6 +67,23 @@ function createTimeFormatter() {
 const picture = /\[(?:图片|闪照|图片链接|图片已过期)\]|\[CQ:image(?:,[^\]\r\n]*)?\]/gi
 const sticker =
   /\[(?:表情|动画表情|表情包|动态表情|贴纸)\]|\[CQ:(?:face|bface|sface|mface|sticker)(?:,[^\]\r\n]*)?\]/gi
+// Restrict matching to one complete token. Never let a broken opening tag
+// swallow another tag or the next line of dialogue.
+const cqTag =
+  /(?:\[|【|［|&#(?:91|x5b);)\s*cq\s*[:：]\s*[a-z][\w.-]*\s*(?:(?:[,，]|&#44;)(?:(?!&#(?:91|93|x5b|x5d);)[^[\]【】［］\r\n])*)?(?:\]|】|］|&#(?:93|x5d);)[ \t\u3000]*/gi
+
+function stripSystemCodes(line: string) {
+  let end = 0
+  let output = ''
+  for (const match of line.matchAll(cqTag)) {
+    output += line.slice(end, match.index)
+    end = match.index! + match[0].length
+    // Mentions add a separator. Keep just one space between surrounding words.
+    if (end < line.length && /[ \t\u3000]$/.test(match[0]) && /[^\s(（]$/.test(output)) output += ' '
+  }
+  return end ? output + line.slice(end) : line
+}
+
 // QQ pastes local image references as literal text. Only inspect the src attribute.
 // Never interpret the tag as HTML, open the file or request a remote resource.
 function localImageKind(tag: string): 'sticker' | 'picture' | undefined {
@@ -89,10 +110,11 @@ function localImageKind(tag: string): 'sticker' | 'picture' | undefined {
 
 /** Filter a copy only. In particular, plain records keep their original line numbers for edits. */
 export function filterMediaText(text: string, preset: FilterPreset): string {
-  if (!preset.hideImages && !preset.hideStickers) return text
+  if (!preset.hideImages && !preset.hideStickers && !preset.hideSystem) return text
   const tags = /<img\s/i.test(text)
-  if (!tags && !text.includes('[')) return text
+  if (!tags && !text.includes('[') && !(preset.hideSystem && /【|［|&#/u.test(text))) return text
   function filterLine(line: string) {
+    if (preset.hideSystem) line = stripSystemCodes(line)
     if (tags)
       line = line.replace(/<img\s[^<>\r\n]*>/gi, (tag) => {
         const kind = localImageKind(tag)
@@ -137,8 +159,9 @@ export function sourceMessageForEdit(record: SessionRecord, id: string) {
 }
 
 export function plainMessages(text: string, preset: FilterPreset): RenderedLogMessage[] {
+  const project = plainProjector(preset)
   return text.split(/\r\n?|\n/).flatMap((line, index) => {
-    const filtered = filterMediaText(line, preset)
+    const filtered = project(line)
     return filtered.trim() && (filtered === line || !isInvisible(filtered))
       ? [{ id: 'manual-' + index, header: '', text: filtered, images: [] }]
       : []
@@ -147,6 +170,40 @@ export function plainMessages(text: string, preset: FilterPreset): RenderedLogMe
 
 const system =
   /^(?:\[系统消息\]|\[群通知\]|(?:你|[“"][^\n”"]+[”"])撤回了?一条消息\s*$|[^\r\n]+(?:加入了本群|退出了本群)\s*$)/u
+
+export function isSystemNotice(text: string) {
+  return system.test(text.trimStart())
+}
+
+function plainProjector(preset: FilterPreset) {
+  const inspect = createRollContext()
+  return (line: string) => {
+    const info = preset.simplifyRolls || preset.hideDiceCommands ? inspect(line) : undefined
+    const text = filterMediaText(line, preset)
+    if (
+      (preset.hideSystem && system.test(text.trimStart())) ||
+      (preset.hideDiceCommands && info?.command) ||
+      (preset.hideOffTopic && /^[\s\u3000]*[\uff08(]/.test(text))
+    )
+      return ''
+    return preset.simplifyRolls && info ? simplifyRoll(text, info) : text
+  }
+}
+
+// Unstructured TXT rows cannot be merged or renumbered. Preserve untouched paragraph breaks.
+export function filterManualText(source: string, preset: FilterPreset) {
+  const text = preset.simplifyRolls ? source : filterMediaText(source, preset)
+  if (!preset.simplifyRolls && !preset.hideDiceCommands && !preset.hideSystem && !preset.hideOffTopic)
+    return text
+  const project = plainProjector(preset)
+  const lines = text.split(/(\r\n?|\n)/)
+  const kept: string[] = []
+  for (let i = 0; i < lines.length; i += 2) {
+    const current = project(lines[i]!)
+    if (current || !lines[i]) kept.push(kept.length ? lines[i - 1]! : '', current)
+  }
+  return kept.join('')
+}
 
 function isDiceRole(m: LogMessage): boolean {
   const rev = revisionOf(m)
@@ -196,8 +253,23 @@ export function groupMessages<T extends RenderedLogMessage>(messages: T[], prese
   return groups
 }
 
+// Mark only local wrappers produced at export time. Imported structured messages never take this path.
+const plainExports = new WeakSet<NormalizedLog>()
+export function plainExport(log: NormalizedLog) {
+  plainExports.add(log)
+  return log
+}
+
 /** All projections share the same text, header, and immutable source ordering. */
 export function applyLogFilters(log: NormalizedLog, preset: FilterPreset): RenderedLogMessage[] {
+  if (plainExports.has(log) && log.messages.length === 1) {
+    const m = log.messages[0]!
+    const text = filterManualText(m.text, preset)
+    if (!text && (preset.hideEmpty || text !== m.text)) return []
+    return [
+      { id: m.id, header: m.displayName, text: preset.indentFirstLine ? '　　' + text : text, images: [] }
+    ]
+  }
   const project = createLogTextProjector(preset, log.parserVersion),
     result: RenderedLogMessage[] = []
   for (let i = 0; i < log.messages.length; i++) {
@@ -212,16 +284,18 @@ export function applyLogFilters(log: NormalizedLog, preset: FilterPreset): Rende
       message.text,
       message.isDiceCommand,
       message.isOffTopic,
-      message.images.length > 0
+      message.images.length > 0,
+      message
     )
     if (!projected) continue
     const visible = {
       id: message.id,
       ...projected,
-      images: preset.hideImages && message.images.length ? [] : message.images
+      images: projected.privateRoll || (preset.hideImages && message.images.length) ? [] : message.images
     }
     if (
       preset.mergeConsecutive &&
+      !projected.privateRoll &&
       message.timestamp &&
       !message.isDiceCommand &&
       !message.images.length &&
@@ -245,6 +319,7 @@ export function applyLogFilters(log: NormalizedLog, preset: FilterPreset): Rende
  * filtering media markers independently from the surrounding text in old documents. */
 export function createLogTextProjector(preset: FilterPreset, parserVersion = 1) {
   const displayTime = createTimeFormatter()
+  const inspect = createRollContext()
   let previousTimestamp: string | undefined,
     previousTime = '',
     previousHideDate = preset.hideYearMonthDay
@@ -255,21 +330,36 @@ export function createLogTextProjector(preset: FilterPreset, parserVersion = 1) 
     text: string,
     isDiceCommand: boolean,
     isOffTopic: boolean,
-    hasImages: boolean
-  ): Pick<RenderedLogMessage, 'header' | 'text'> | undefined => {
+    hasImages: boolean,
+    message?: LogMessage
+  ): Pick<RenderedLogMessage, 'header' | 'text' | 'privateRoll' | 'reviewRoll'> | undefined => {
+    if (platformAccount === deletedAccount) return
+    const roll = preset.simplifyRolls
+      ? inspect(text, isDiceCommand, displayName, message ?? { timestamp, platformAccount })
+      : undefined
     if (
-      platformAccount === deletedAccount ||
-      (preset.hideDiceCommands && isDiceCommand) ||
+      (preset.hideDiceCommands && (roll?.command ?? (isDiceCommand || isUnmarkedRollCommand(text)))) ||
       (preset.hideOffTopic && (isOffTopic || /^[\s\u3000]*[\uff08(]/.test(text))) ||
       (preset.hideSystem && system.test(text.trimStart())) ||
       (parserVersion < 2 &&
         preset.hideStickers === undefined &&
         preset.hideImages &&
-        (hasImages || /\[CQ:[^\]]+\]/i.test(text)))
+        (hasImages ||
+          (preset.hideSystem === undefined
+            ? /\[CQ:[^\]]+\]/i
+            : /\[CQ:(?!repl(?:a)?y[,\]]|at[,\]])[^\]]+\]/i
+          ).test(text)))
     )
       return
     const original = text
     text = filterMediaText(text, preset)
+    if (preset.hideSystem && system.test(text.trimStart())) return
+    if (preset.hideOffTopic && text !== original && /^\s*[（(]/.test(text)) return
+    if (roll) text = simplifyRoll(text, roll)
+    if (roll?.privateRoll) {
+      if (!text) return
+      return { header: '', text, privateRoll: true, ...(roll.reviewRoll ? { reviewRoll: true } : {}) }
+    }
     const hideEmpty = preset.hideEmpty ?? parserVersion >= 2
     if (
       (hideEmpty || text !== original || (hasImages && preset.hideImages)) &&

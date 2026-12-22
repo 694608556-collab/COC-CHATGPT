@@ -25,6 +25,8 @@ interface SelectFieldProps {
   disabled?: boolean
   /** 确认选择后的回调；返回 void，不直接写入数据。 */
   onChange(value: string): void
+  /** 暂停选择菜单所在的临时提示自动关闭。 */
+  onOpenChange?(expanded: boolean): void
 }
 
 /**
@@ -39,6 +41,12 @@ export function SelectField(props: SelectFieldProps) {
   const optionNodes = useRef(new Map<string, HTMLButtonElement>())
   const [expanded, setExpanded] = useState(false)
   const [highlight, setHighlight] = useState(0)
+  const onOpenChange = props.onOpenChange
+  useEffect(() => {
+    if (!expanded || !onOpenChange) return
+    onOpenChange(true)
+    return () => onOpenChange(false)
+  }, [expanded, onOpenChange])
   const selectedIndex = props.options.findIndex((option) => option.value === props.value)
   const selected = props.options[selectedIndex]
 

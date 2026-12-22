@@ -54,16 +54,33 @@ test('300模组6000场后台导入、分批预览、取消及完整保存重开'
     contentType: 'application/json'
   })
   await client.send('Emulation.setCPUThrottlingRate', { rate: 1 })
-  await expect(dialog.locator('.dialog-body > p')).toHaveCount(101)
+  // The sheet audit is separate from the import summary and its paged record list.
+  const paragraphs = dialog.locator('.dialog-body > p')
+  const sheet = 'Sheet1 · 6000 行数据，说明 0，空行 0'
+  const summaryAndRows = paragraphs.filter({ hasNotText: sheet })
+  async function checkPage(count: 100 | 200) {
+    await expect(paragraphs.first()).toHaveText(sheet)
+    await expect(paragraphs).toHaveCount(count + 2)
+    await expect(summaryAndRows.first()).toHaveText('新增 6000 项；当前业务数据保留。')
+    const rows = paragraphs.filter({ hasText: /^公开导入模组\d+ \/ 公开场次\d+$/ })
+    await expect(rows).toHaveCount(count)
+    await expect(rows.first()).toHaveText('公开导入模组0 / 公开场次0')
+    const end = count - 1
+    await expect(rows.last()).toHaveText('公开导入模组' + Math.floor(end / 20) + ' / 公开场次' + end)
+  }
+  await expect(summaryAndRows).toHaveCount(101)
+  await checkPage(100)
   await dialog.getByRole('button', { name: '显示更多场次（剩余 5900 项）', exact: true }).click()
-  await expect(dialog.locator('.dialog-body > p')).toHaveCount(201)
+  await expect(summaryAndRows).toHaveCount(201)
+  await checkPage(200)
   await dialog.getByRole('button', { name: '取消', exact: true }).click()
   await expect(page.getByRole('region', { name: '数据统计' })).toContainText('0')
   chooser = page.waitForEvent('filechooser')
   await page.getByRole('button', { name: '导入场次表格', exact: true }).click()
   await (await chooser).setFiles(file)
   await expect(dialog).toContainText('新增 6000 项')
-  await expect(dialog.locator('.dialog-body > p')).toHaveCount(101)
+  await expect(summaryAndRows).toHaveCount(101)
+  await checkPage(100)
   await dialog.getByRole('button', { name: '确认添加表格数据', exact: true }).click()
   await expect(dialog).toHaveCount(0)
   await expect(page.getByRole('region', { name: '数据统计' })).toContainText('6000')
