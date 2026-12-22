@@ -1,0 +1,68 @@
+.ep-box {
+  display: grid;
+  gap: 10px;
+  grid-column: 1 / -1;
+  min-width: 0;
+  padding: 12px 0;
+  color: inherit;
+  text-align: left;
+}
+.ep-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.ep-box .ep-row button,
+.ep-box .ep-reset {
+  min-width: 0;
+  width: auto;
+  padding: 8px 12px;
+  min-height: 40px;
+  border-radius: 10px;
+  font: inherit;
+  font-size: 0.92rem;
+  color: inherit;
+  background: transparent;
+  border: 1px solid var(--border, #c8c7d8);
+}
+.ep-box .ep-row button[aria-pressed='true'] {
+  color: var(--accent, #7346ea);
+  background: var(--accent-soft, rgba(121, 83, 247, 0.1));
+  border-color: currentColor;
+  font-weight: 600;
+}
+.ep-box small {
+  color: var(--muted, inherit);
+  line-height: 1.5;
+}
+.ep-box summary {
+  cursor: pointer;
+  color: var(--accent, #7346ea);
+  padding: 6px 0;
+}
+.ep-checks {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr));
+  gap: 4px 12px;
+  margin: 8px 0;
+}
+.ep-checks label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  cursor: pointer;
+}
+.ep-checks input[type='checkbox'] {
+  width: 1.1rem;
+  height: 1.1rem;
+  accent-color: var(--accent, #7346ea);
+}
+@media (max-width: 440px) {
+  .ep-box .ep-row button {
+    flex: 1 1 auto;
+    min-height: 44px;
+    font-size: 0.89rem;
+    padding: 8px 5px;
+  }
+}

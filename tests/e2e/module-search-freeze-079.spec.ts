@@ -1,3 +1,4 @@
+import { syntheticMindmap } from './synthetic-mindmap'
 import { mainWindow } from './main-window'
 /**
  * 0.7.9：全模组正文搜索不能把应用搞死。
@@ -28,14 +29,6 @@ import { AppDatabase } from '../../src/main/database'
 const projectRoot = path.resolve(import.meta.dirname, '../..')
 const executablePath = path.join(projectRoot, 'node_modules', 'electron', 'dist', 'electron.exe')
 
-/** 找一份本机存在的导图，用于触发大纲搜索那条路径 */
-const MINDMAP_CANDIDATES = [
-  'F:\\3-其他内容\\跑团\\1-世界回归进行曲\\世界回归进行曲.emmx',
-  'E:\\COC模组\\龙台掠雪\\龙台掠雪.emmx',
-  'E:\\微信文件\\xwechat_files\\wxid_b70gzcimuk4h22_f95c\\msg\\file\\2025-11\\世界回归进行曲.emmx'
-]
-const MINDMAP = MINDMAP_CANDIDATES.find((file) => fs.existsSync(file))
-
 function cleanEnvironment(dataDirectory: string): Record<string, string> {
   const environment: Record<string, string> = {}
   for (const [key, value] of Object.entries(process.env)) {
@@ -48,8 +41,9 @@ function cleanEnvironment(dataDirectory: string): Record<string, string> {
 
 async function launch(dataDirectory: string): Promise<ElectronApplication> {
   return electron.launch({
-    executablePath,
-    args: ['.', `--user-data-dir=${dataDirectory}`],
+    executablePath: process.env.COC_E2E_EXECUTABLE || executablePath,
+    args: [...(process.env.COC_E2E_EXECUTABLE ? [] : ['.']), `--user-data-dir=${dataDirectory}`,
+      ...(process.env.COC_E2E_NO_SANDBOX === '1' ? ['--no-sandbox'] : [])],
     cwd: projectRoot,
     env: cleanEnvironment(dataDirectory)
   })
@@ -143,13 +137,11 @@ async function openRecordsPage(window: Page): Promise<void> {
 }
 
 test.describe('0.7.9 module-wide text search stays alive', () => {
-  test.skip(!MINDMAP, '本机没有可用的导图样例')
-
   test('typing in the search box does not blank the page', async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'coc-079-search-'))
     const dataDir = path.join(root, 'data')
     fs.mkdirSync(dataDir, { recursive: true })
-    seed(path.join(dataDir, 'coc.sqlite'), MINDMAP!)
+    seed(path.join(dataDir, 'coc.sqlite'), syntheticMindmap(dataDir))
 
     const app = await launch(root)
     const window = await mainWindow(app)
@@ -203,7 +195,7 @@ test.describe('0.7.9 module-wide text search stays alive', () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'coc-079-outline-'))
     const dataDir = path.join(root, 'data')
     fs.mkdirSync(dataDir, { recursive: true })
-    seed(path.join(dataDir, 'coc.sqlite'), MINDMAP!)
+    seed(path.join(dataDir, 'coc.sqlite'), syntheticMindmap(dataDir))
 
     const app = await launch(root)
     const window = await mainWindow(app)

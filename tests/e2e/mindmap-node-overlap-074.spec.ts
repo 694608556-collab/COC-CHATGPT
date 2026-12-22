@@ -1,3 +1,4 @@
+import { syntheticMindmap } from './synthetic-mindmap'
 import { mainWindow } from './main-window'
 /**
  * 0.7.4 端到端验收：在真实运行的应用里验证节点文字不再溢出、压到相邻节点。
@@ -5,7 +6,7 @@ import { mainWindow } from './main-window'
  * 用户反馈的截图里，节点「应同渊娲一样，为某种计划的产物」被拆成三行、
  * 溢出自己的框、盖住上下两个节点。根因是行数按 `<tp>` 算而不是按 `<pp>` 算。
  *
- * 这里直接打开那份真实导图，在 DOM 里量每一行文字的包围盒，
+ * 这里直接打开复现相同结构的合成导图，在 DOM 里量每一行文字的包围盒，
  * 确认它落在自己所属节点的矩形内——这是用户在屏幕上真正看到的东西。
  */
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
@@ -17,14 +18,6 @@ import { AppDatabase } from '../../src/main/database'
 
 const projectRoot = path.resolve(import.meta.dirname, '../..')
 const executablePath = path.join(projectRoot, 'node_modules', 'electron', 'dist', 'electron.exe')
-
-/** 用户截图里那份导图 */
-const MINDMAP_CANDIDATES = [
-  'F:\\3-其他内容\\跑团\\1-世界回归进行曲\\世界回归进行曲.emmx',
-  'E:\\微信文件\\xwechat_files\\wxid_b70gzcimuk4h22_f95c\\msg\\file\\2025-11\\世界回归进行曲.emmx',
-  'C:\\Users\\Admin\\AppData\\Roaming\\dsh-launcher\\dsh-packs\\pack-test\\attachments\\v1\\files\\f7\\f71ab15e047fbc1b8a3c94e8b2bfa86f2e6169d03f79302a6d8eb91554bba533\\世界回归进行曲.emmx'
-]
-const MINDMAP = MINDMAP_CANDIDATES.find((file) => fs.existsSync(file))
 
 function cleanEnvironment(dataDirectory: string): Record<string, string> {
   const environment: Record<string, string> = {}
@@ -38,8 +31,9 @@ function cleanEnvironment(dataDirectory: string): Record<string, string> {
 
 async function launch(dataDirectory: string): Promise<ElectronApplication> {
   return electron.launch({
-    executablePath,
-    args: ['.', `--user-data-dir=${dataDirectory}`],
+    executablePath: process.env.COC_E2E_EXECUTABLE || executablePath,
+    args: [...(process.env.COC_E2E_EXECUTABLE ? [] : ['.']), `--user-data-dir=${dataDirectory}`,
+      ...(process.env.COC_E2E_NO_SANDBOX === '1' ? ['--no-sandbox'] : [])],
     cwd: projectRoot,
     env: cleanEnvironment(dataDirectory)
   })
@@ -119,13 +113,11 @@ async function measureOverflow(window: Page): Promise<{ checked: number; overflo
 }
 
 test.describe('0.7.4 node text stays inside its own box', () => {
-  test.skip(!MINDMAP, '本机没有可用的 .emmx 样例')
-
   test('renders every node line inside its own box', async () => {
     const dataDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'coc-074-overlap-'))
     const dataDir = path.join(dataDirectory, 'data')
     fs.mkdirSync(dataDir, { recursive: true })
-    seedDatabase(path.join(dataDir, 'coc.sqlite'), MINDMAP!)
+    seedDatabase(path.join(dataDir, 'coc.sqlite'), syntheticMindmap(dataDir))
 
     const app = await launch(dataDirectory)
     const window = await mainWindow(app)
@@ -158,7 +150,7 @@ test.describe('0.7.4 node text stays inside its own box', () => {
     const dataDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'coc-075-overlap-'))
     const dataDir = path.join(dataDirectory, 'data')
     fs.mkdirSync(dataDir, { recursive: true })
-    seedDatabase(path.join(dataDir, 'coc.sqlite'), MINDMAP!)
+    seedDatabase(path.join(dataDir, 'coc.sqlite'), syntheticMindmap(dataDir))
 
     const app = await launch(dataDirectory)
     const window = await mainWindow(app)
@@ -218,7 +210,7 @@ test.describe('0.7.4 node text stays inside its own box', () => {
     const dataDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'coc-074-oneline-'))
     const dataDir = path.join(dataDirectory, 'data')
     fs.mkdirSync(dataDir, { recursive: true })
-    seedDatabase(path.join(dataDir, 'coc.sqlite'), MINDMAP!)
+    seedDatabase(path.join(dataDir, 'coc.sqlite'), syntheticMindmap(dataDir))
 
     const app = await launch(dataDirectory)
     const window = await mainWindow(app)
@@ -259,7 +251,7 @@ test.describe('0.7.4 node text stays inside its own box', () => {
     const dataDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'coc-076-wheel-'))
     const dataDir = path.join(dataDirectory, 'data')
     fs.mkdirSync(dataDir, { recursive: true })
-    seedDatabase(path.join(dataDir, 'coc.sqlite'), MINDMAP!)
+    seedDatabase(path.join(dataDir, 'coc.sqlite'), syntheticMindmap(dataDir))
 
     const app = await launch(dataDirectory)
     const window = await mainWindow(app)
@@ -316,7 +308,7 @@ test.describe('0.7.4 node text stays inside its own box', () => {
     const dataDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'coc-076-summary-'))
     const dataDir = path.join(dataDirectory, 'data')
     fs.mkdirSync(dataDir, { recursive: true })
-    seedDatabase(path.join(dataDir, 'coc.sqlite'), MINDMAP!)
+    seedDatabase(path.join(dataDir, 'coc.sqlite'), syntheticMindmap(dataDir))
 
     const app = await launch(dataDirectory)
     const window = await mainWindow(app)
@@ -369,7 +361,7 @@ test.describe('0.7.4 node text stays inside its own box', () => {
     const dataDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'coc-076-font-'))
     const dataDir = path.join(dataDirectory, 'data')
     fs.mkdirSync(dataDir, { recursive: true })
-    seedDatabase(path.join(dataDir, 'coc.sqlite'), MINDMAP!)
+    seedDatabase(path.join(dataDir, 'coc.sqlite'), syntheticMindmap(dataDir))
 
     const app = await launch(dataDirectory)
     const window = await mainWindow(app)

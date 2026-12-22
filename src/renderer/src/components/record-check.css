@@ -1,0 +1,67 @@
+.record-check {
+  overflow-wrap: anywhere;
+}
+.record-check .review-summary {
+  background: var(--soft, var(--accent-soft));
+  padding: 12px 14px;
+  border-radius: 12px;
+}
+.record-check .review-summary strong {
+  color: var(--accent);
+}
+.record-check small {
+  display: block;
+  margin-top: 4px;
+  color: var(--muted);
+  line-height: 1.5;
+}
+.record-check small.review-hint {
+  color: var(--warn, var(--warning));
+}
+.record-check .review-options,
+.record-check .review-mark,
+.review-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.record-check .review-options {
+  justify-content: flex-end;
+  margin: 12px 0;
+}
+.record-check .review-options button[aria-pressed='true'] {
+  color: var(--accent);
+  background: var(--soft, var(--accent-soft));
+  border-color: var(--accent);
+}
+.record-check .review-row {
+  padding: 12px 2px;
+  border-top: 1px solid var(--line);
+}
+.record-check .review-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.record-check .review-head > button {
+  flex-shrink: 0;
+}
+.record-check .review-mark {
+  padding-top: 8px;
+}
+.review-actions span,
+.record-check .review-mark small {
+  flex-basis: 100%;
+  overflow-wrap: anywhere;
+}
+.record-check button,
+.review-actions button {
+  margin: 0;
+}
+
+.check-module-records .batch-supplement {
+  margin: 8px 12px 2px;
+  max-width: calc(100% - 24px);
+}

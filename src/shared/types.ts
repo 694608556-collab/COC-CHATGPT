@@ -95,6 +95,7 @@ export interface FilterPreset {
   hideEmpty?: boolean
   hideStickers?: boolean
   hideSystem?: boolean
+  simplifyRolls?: boolean
   mergeConsecutive?: boolean
   hideDiceCommands: boolean
   hideImages: boolean
@@ -251,6 +252,8 @@ export interface AppSettings {
    * 「未归属模组」分组也被删掉了——它没有模组 id，0.7.0 因此删不掉。
    */
   hiddenResourceGroups?: string[]
+  /** 最后一条资料被移走或清空后仍保留的模组分组。旧库没有这个字段。 */
+  retainedResourceGroups?: string[]
   /**
    * 0.7.0 的字段名（当时只能存模组 id）。
    *
@@ -282,6 +285,7 @@ export interface SettingsPatch {
   filterPreset?: Partial<FilterPreset>
   autoBackup?: Partial<AppSettings['autoBackup']>
   hiddenResourceGroups?: string[]
+  retainedResourceGroups?: string[]
   hiddenResourceModules?: string[]
   windowState?: AppSettings['windowState']
 }

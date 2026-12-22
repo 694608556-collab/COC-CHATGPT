@@ -1,5 +1,7 @@
 import { app, BrowserWindow, dialog, ipcMain, net, protocol, screen } from 'electron'
 import fs from 'node:fs'
+import { Worker } from 'node:worker_threads'
+import backupWorkerPath from './auto-backup-worker.ts?modulePath'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { resolveDataDirectory } from '../shared/portable-path'
@@ -7,9 +9,28 @@ import { resolveWindowBounds } from '../shared/window-state'
 import type { AppDatabase } from './database'
 import type { AppLogger } from './logger'
 import type { AppRepository } from './repository'
-import type { BackupService } from './backup-service'
+import type { BackupResult, BackupService } from './backup-service'
 
 const currentDirectory = path.dirname(fileURLToPath(import.meta.url))
+// Unattended UI verification uses a separate portable store and profile. Never grab focus.
+const unattended = process.env.COC_E2E_BACKGROUND === '1'
+if (unattended) {
+  app.disableHardwareAcceleration()
+  for (const flag of [
+    'disable-background-timer-throttling',
+    'disable-renderer-backgrounding',
+    'disable-backgrounding-occluded-windows'
+  ])
+    app.commandLine.appendSwitch(flag)
+  const home = process.env.PORTABLE_EXECUTABLE_DIR
+  if (!home || !path.isAbsolute(home) || !process.argv.some((a) => a.startsWith('--user-data-dir=')))
+    app.exit(2)
+  else {
+    fs.mkdirSync(home, { recursive: true })
+    app.setPath('documents', home)
+  }
+}
+
 const startupStarted = performance.now()
 let splashWindow: BrowserWindow | null = null
 let mainCanPaint = false
@@ -36,6 +57,19 @@ function getDataDirectory(): string {
     portableExecutableDir: process.env.PORTABLE_EXECUTABLE_DIR,
     executablePath: process.execPath,
     developmentRoot: app.isPackaged ? undefined : process.cwd()
+  })
+}
+
+function writeAutomaticBackup(filePath: string, archive: string, destination: string): Promise<BackupResult> {
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(backupWorkerPath, { workerData: { filePath, archive, destination } })
+    let result: BackupResult | undefined
+    worker.once('message', (saved: BackupResult) => { result = saved })
+    worker.once('error', reject)
+    worker.once('exit', (code) => {
+      if (code === 0 && result) resolve(result)
+      else reject(new Error('自动备份线程未完成'))
+    })
   })
 }
 
@@ -68,15 +102,45 @@ async function initializeServices(): Promise<void> {
   logger = new AppLogger(path.join(dataDirectory, 'logs'))
   database = new AppDatabase(path.join(dataDirectory, 'coc.sqlite'))
   database.initialize()
-  repository = new AppRepository(database, path.join(app.getPath('documents'), 'COC跑团记录'))
+  const archive = path.join(app.getPath('documents'), 'COC跑团记录')
+  const file = database.filePath
+  repository = new AppRepository(database, archive)
   const seaLogService = new SeaLogService(repository, path.join(dataDirectory, 'cache'), (input, init) =>
-    net.fetch(input instanceof URL ? input.toString() : input, init)
-  )
+    net.fetch(input instanceof URL ? input.toString() : input, init),
+    async (name) => {
+      if (unattended || !mainWindow) return false
+      const answer=await dialog.showMessageBox(mainWindow,{type:'question',buttons:['保留原文','确认替换'],defaultId:0,cancelId:0,
+        message:'“'+name+'”本次只获取到附件',detail:'将先在数据目录的 safety-backups 备份旧文，再替换本场。确认新内容无误后再继续。'})
+      return answer.response===1
+    }, {
+      async confirm(name, warning) {
+        if (unattended || !mainWindow) return false
+        const answer = await dialog.showMessageBox(mainWindow, {
+          type: 'warning', buttons: ['保留原文', '先备份，再替换'], defaultId: 0, cancelId: 0,
+          message: '「' + name + '」的线上正文有变化',
+          detail: warning + '\n确认线上改稿无误后，可先将旧版保存至数据目录的 safety-backups，再替换本场。'
+        })
+        return answer.response === 1
+      },
+      async preserve(record) { await backups.preserveBeforeRefresh(record) }
+    })
+  if (seaLogService.pendingCacheFailures) logger?.error('pending-cache-repair',{count:seaLogService.pendingCacheFailures})
   const fileService = new FileService(repository, printHtmlToPdf)
   const tableExportService = new TableExportService(repository)
   const characterFileService = new CharacterFileService(repository, printHtmlToPdf)
   const noteFileService = new NoteFileService(dataDirectory)
-  backupService = new BackupService(repository, dataDirectory, path.join(dataDirectory, 'cache'))
+  const backups: BackupService = new BackupService(repository, dataDirectory, path.join(dataDirectory, 'cache'),
+    async (destination): Promise<BackupResult> => {
+      try {
+        return await writeAutomaticBackup(file, archive, destination)
+      } catch (error) {
+        // Preserve backups if this platform cannot start a worker. Never log private payloads.
+        if (unattended) console.error('Automatic backup fallback', error)
+        logger?.error('automatic-backup-fallback', { reason: 'worker' })
+        return backups.createBackup(false, path.dirname(destination))
+      }
+    })
+  backupService = backups
   registerIpc(
     repository,
     () => mainWindow,
@@ -117,7 +181,16 @@ function contentTypeFor(filePath: string): string {
 async function printHtmlToPdf(html: string): Promise<Buffer> {
   const printWindow = new BrowserWindow({
     show: false,
-    webPreferences: { sandbox: true, nodeIntegration: false, contextIsolation: true, javascript: false }
+    skipTaskbar: unattended,
+    focusable: !unattended,
+    webPreferences: {
+      offscreen: unattended,
+      backgroundThrottling: !unattended,
+      sandbox: true,
+      nodeIntegration: false,
+      contextIsolation: true,
+      javascript: false
+    }
   })
   try {
     await printWindow.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`)
@@ -167,7 +240,11 @@ function createWindow(): void {
     roundedCorners: false,
     backgroundColor: '#e6e8ec',
     show: false,
+    skipTaskbar: unattended,
+    focusable: !unattended,
     webPreferences: {
+      offscreen: unattended,
+      backgroundThrottling: !unattended,
       preload: app.isPackaged
         ? path.join(process.resourcesPath, 'resources', 'preload.cjs')
         : path.join(process.cwd(), 'resources', 'preload.cjs'),
@@ -187,7 +264,7 @@ function createWindow(): void {
   if (process.env.ELECTRON_RENDERER_URL) void mainWindow.loadURL(process.env.ELECTRON_RENDERER_URL)
   else void mainWindow.loadFile(path.join(currentDirectory, '../renderer/index.html'))
 
-  if (bounds.maximized) mainWindow.maximize()
+  if (!unattended && bounds.maximized) mainWindow.maximize()
   mainWindow.once('ready-to-show', () => {
     mainCanPaint = true
     showReadyWindow()
@@ -225,6 +302,7 @@ function runSmokeTest(): void {
 }
 
 app.on('second-instance', () => {
+  if (unattended) return
   if (!mainWindow) {
     splashWindow?.show()
     splashWindow?.focus()
@@ -244,7 +322,7 @@ app.on('second-instance', () => {
 function showReadyWindow(): void {
   if (!mainWindow || !mainCanPaint || !rendererReady || startupComplete) return
   startupComplete = true
-  mainWindow.show()
+  if (!unattended) mainWindow.show()
   splashWindow?.destroy()
   splashWindow = null
   logger?.info('startup-timing', {
@@ -262,7 +340,15 @@ async function showSplash(): Promise<void> {
     resizable: false,
     show: false,
     backgroundColor: '#171321',
-    webPreferences: { sandbox: true, nodeIntegration: false, contextIsolation: true }
+    skipTaskbar: unattended,
+    focusable: !unattended,
+    webPreferences: {
+      offscreen: unattended,
+      backgroundThrottling: !unattended,
+      sandbox: true,
+      nodeIntegration: false,
+      contextIsolation: true
+    }
   })
   const iconPath = app.isPackaged
     ? path.join(process.resourcesPath, 'resources', 'app-icon.png')
@@ -278,7 +364,7 @@ async function showSplash(): Promise<void> {
     @media(prefers-reduced-motion:reduce){.bar{animation:none;width:100%}}
     </style></head><body>${icon}<h1>COC 跑团记录簿</h1><div class="track" role="progressbar" aria-label="正在打开记录簿"><div class="bar"></div></div><p>正在打开记录簿…</p></body></html>`
   await splashWindow.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(html))
-  splashWindow.show()
+  if (!unattended) splashWindow.show()
   splashShownMs = Math.round(performance.now() - startupStarted)
   await splashWindow.webContents.executeJavaScript(
     'new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))'
@@ -301,12 +387,32 @@ app.whenReady().then(async () => {
     await initializeServices()
     createWindow()
   } catch (error) {
-    dialog.showErrorBox('无法打开记录簿', error instanceof Error ? error.message : '启动失败，请重试。')
+    if (unattended) console.error('Test launch failed', error)
+    else dialog.showErrorBox('无法打开记录簿', error instanceof Error ? error.message : '启动失败，请重试。')
     app.quit()
   }
 })
 
-app.on('before-quit', () => {
+let waitingForBackup = false
+app.on('before-quit', (event) => {
+  if (waitingForBackup) {
+    event.preventDefault()
+    return
+  }
+  const pending = backupService?.finishAutomaticBackups()
+  if (pending) {
+    event.preventDefault()
+    waitingForBackup = true
+    const quit = (): void => {
+      waitingForBackup = false
+      app.quit()
+    }
+    void pending.then(quit, () => {
+      logger?.error('automatic-backup-exit', { reason: 'write' })
+      quit()
+    })
+    return
+  }
   if (windowStateTimer) clearTimeout(windowStateTimer)
   saveWindowState()
 })

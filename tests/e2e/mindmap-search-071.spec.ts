@@ -1,3 +1,4 @@
+import { syntheticMindmap } from './synthetic-mindmap'
 import { mainWindow } from './main-window'
 /**
  * 0.7.1 阶段 2 验收：在真实运行的应用里验证导图节点搜索。
@@ -6,7 +7,7 @@ import { mainWindow } from './main-window'
  * - 画布上全部命中黄底高亮、当前命中橙底高亮
  * - 点结果把该处摆到画布正中（缩放不影响）
  *
- * 这里直接打开一份真实导图，输入关键词，然后检查画布里真的插入了高亮矩形、
+ * 这里直接打开合成导图，输入关键词，然后检查画布里真的插入了高亮矩形、
  * 且当前项的底色与其它项不同、点「下一个」后视口确实移动了。
  */
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
@@ -18,13 +19,6 @@ import { AppDatabase } from '../../src/main/database'
 
 const projectRoot = path.resolve(import.meta.dirname, '../..')
 const executablePath = path.join(projectRoot, 'node_modules', 'electron', 'dist', 'electron.exe')
-
-/** 真实导图：优先用桌面上的那份，没有就跳过 */
-const MINDMAP_CANDIDATES = [
-  'F:\\1\\dist\\渊娲之海.emmx',
-  'C:\\Users\\Administrator\\Desktop\\新建文件夹\\渊娲之海.emmx'
-]
-const MINDMAP = MINDMAP_CANDIDATES.find((file) => fs.existsSync(file))
 
 function cleanEnvironment(dataDirectory: string): Record<string, string> {
   const environment: Record<string, string> = {}
@@ -38,8 +32,9 @@ function cleanEnvironment(dataDirectory: string): Record<string, string> {
 
 async function launch(dataDirectory: string): Promise<ElectronApplication> {
   return electron.launch({
-    executablePath,
-    args: ['.', `--user-data-dir=${dataDirectory}`],
+    executablePath: process.env.COC_E2E_EXECUTABLE || executablePath,
+    args: [...(process.env.COC_E2E_EXECUTABLE ? [] : ['.']), `--user-data-dir=${dataDirectory}`,
+      ...(process.env.COC_E2E_NO_SANDBOX === '1' ? ['--no-sandbox'] : [])],
     cwd: projectRoot,
     env: cleanEnvironment(dataDirectory)
   })
@@ -86,13 +81,11 @@ async function openMindmap(window: Page): Promise<void> {
 }
 
 test.describe('0.7.1 mindmap node search', () => {
-  test.skip(!MINDMAP, '本机没有可用的 .emmx 样例')
-
   test('highlights all hits yellow, the current one orange, and centres it', async () => {
     const dataDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'coc-071-search-'))
     const dataDir = path.join(dataDirectory, 'data')
     fs.mkdirSync(dataDir, { recursive: true })
-    seedDatabase(path.join(dataDir, 'coc.sqlite'), MINDMAP!)
+    seedDatabase(path.join(dataDir, 'coc.sqlite'), syntheticMindmap(dataDir))
 
     const app = await launch(dataDirectory)
     const window = await mainWindow(app)
@@ -143,7 +136,7 @@ test.describe('0.7.1 mindmap node search', () => {
     const dataDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'coc-071-zoom-'))
     const dataDir = path.join(dataDirectory, 'data')
     fs.mkdirSync(dataDir, { recursive: true })
-    seedDatabase(path.join(dataDir, 'coc.sqlite'), MINDMAP!)
+    seedDatabase(path.join(dataDir, 'coc.sqlite'), syntheticMindmap(dataDir))
 
     const app = await launch(dataDirectory)
     const window = await mainWindow(app)

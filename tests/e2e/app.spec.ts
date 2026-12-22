@@ -203,6 +203,8 @@ test('real desktop shell persists data and isolates Node', async () => {
     const editor = page.getByRole('dialog', {
       name: /调查员角色卡/
     })
+    await expect(editor.getByRole('button', { name: '调查员生涯', exact: true })).toHaveCount(0)
+    await expect(editor.getByRole('button', { name: '删除角色卡', exact: true })).toHaveCount(0)
     await editor
       .getByRole('checkbox', {
         name: '暗影循迹'
@@ -225,7 +227,6 @@ test('real desktop shell persists data and isolates Node', async () => {
 
     await page.getByLabel('力量').fill('57')
     await page.getByRole('button', { name: '保存', exact: true }).click()
-    // 卡片删除按钮的 aria-label 是“删除角色卡 林恩”，用卡片主体类名定位避免歧义
     await expect(page.locator('.character-card-main').first()).toContainText('林恩')
 
     // creating a card must not append a PC row to its module roster
@@ -234,34 +235,42 @@ test('real desktop shell persists data and isolates Node', async () => {
     await expect(participants).toContainText('林恩 / 小夏')
     await expect(participants).not.toContainText('林恩 / 未填写')
     await page.getByRole('button', { name: '调查员角色卡' }).click()
-    const cardBox = await page.locator('.character-card').first().boundingBox()
-    const cardDeleteBox = await page
-      .locator('.character-card')
-      .first()
-      .getByRole('button', { name: '删除' })
-      .boundingBox()
-    if (cardBox && cardDeleteBox) {
-      expect(cardDeleteBox.y).toBeGreaterThan(cardBox.y + cardBox.height / 2)
-    }
-    const cardActionsBox = await page.locator('.character-card-actions').first().boundingBox()
-    if (cardBox && cardActionsBox) {
-      const gapBelow = Math.round(cardBox.y + cardBox.height - (cardActionsBox.y + cardActionsBox.height))
-      expect(gapBelow).toBe(5)
-    }
+    const firstCard = page.locator('article.character-card').first()
+    await expect(firstCard.getByRole('button')).toHaveCount(1)
+    await expect(firstCard.getByRole('button', { name: '编辑角色卡 林恩', exact: true })).toBeVisible()
+    await expect(firstCard.locator('.character-card-actions, .module-remove')).toHaveCount(0)
 
     await page.getByRole('button', { name: '+ 新建角色卡' }).click()
     await page.getByLabel('角色名').fill('临时调查员')
     await page.getByRole('button', { name: '保存', exact: true }).click()
     const tempCard = page.locator('.character-card').filter({ hasText: '临时调查员' })
     await expect(tempCard).toBeVisible()
-    await tempCard.getByRole('button', { name: '删除' }).click()
-    const deleteDialog = page.getByRole('dialog', { name: '删除角色卡' })
+    await tempCard.getByRole('button', { name: '编辑角色卡 临时调查员', exact: true }).click()
+    await expect(editor).toBeVisible()
+    const removeCard = editor.getByRole('button', { name: '删除角色卡', exact: true })
+    const tempOccupation = editor.getByLabel('职业', { exact: true })
+    const beforeDelete = await page.evaluate(async () => (await window.coc.app.snapshot()).characters)
+    await tempOccupation.fill('尚未保存的职业')
+    await removeCard.click()
+    const deleteDialog = page.getByRole('dialog', { name: '删除角色卡', exact: true })
     await expect(deleteDialog).toContainText('临时调查员')
-    await deleteDialog.getByRole('button', { name: '取消' }).click()
+    await expect(deleteDialog).toContainText('模组内的 PC 名字会保留')
+    await deleteDialog.getByRole('button', { name: '取消', exact: true }).click()
+    await expect(deleteDialog).toHaveCount(0)
+    await expect(editor).toBeVisible()
+    await expect(tempOccupation).toHaveValue('尚未保存的职业')
     await expect(tempCard).toBeVisible()
-    await tempCard.getByRole('button', { name: '删除' }).click()
-    await page.getByRole('dialog', { name: '删除角色卡' }).getByRole('button', { name: '确认删除' }).click()
-    await expect(page.locator('.character-card').filter({ hasText: '临时调查员' })).toHaveCount(0)
+    expect(await page.evaluate(async () => (await window.coc.app.snapshot()).characters)).toEqual(
+      beforeDelete
+    )
+    await removeCard.click()
+    await deleteDialog.getByRole('button', { name: '确认删除', exact: true }).click()
+    await expect(deleteDialog).toHaveCount(0)
+    await expect(editor).toHaveCount(0)
+    await expect(tempCard).toHaveCount(0)
+    expect(await page.evaluate(async () => (await window.coc.app.snapshot()).characters)).toEqual(
+      beforeDelete.filter((character) => character.basic.name !== '临时调查员')
+    )
 
     await page.getByRole('button', { name: '跑团闲记' }).click()
     await expect(page.locator('.module-header h1')).toHaveText('跑团闲记')
@@ -314,6 +323,7 @@ test('real desktop shell persists data and isolates Node', async () => {
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
     await page.getByRole('button', { name: '调查员角色卡' }).click()
     await expect(page.locator('.character-card-main').first()).toContainText('林恩')
+    await expect(page.locator('.character-card').filter({ hasText: '临时调查员' })).toHaveCount(0)
   } finally {
     await application.close().catch(() => undefined)
   }

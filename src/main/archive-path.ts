@@ -1,7 +1,31 @@
+import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { AppError } from '../shared/errors'
 import { isPathInside, nextAvailableName, sanitizeWindowsName } from '../shared/safe-path'
+
+/** 独占创建空探针。遇到短暂的占用时，确认仍是同一空文件再重试一次。 */
+function probeDirectory(directory: string): void {
+  const probe = path.join(directory, `.coc-write-test-${randomUUID()}`)
+  const fd = fs.openSync(probe, 'wx')
+  let created
+  try {
+    created = fs.fstatSync(fd, { bigint: true })
+  } finally {
+    fs.closeSync(fd)
+  }
+  try {
+    fs.unlinkSync(probe)
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code !== 'EBUSY' && code !== 'EPERM' && code !== 'EACCES') throw error
+    const current = fs.lstatSync(probe, { bigint: true })
+    if (!current.isFile() || current.size !== 0n || current.dev !== created.dev || current.ino !== created.ino) {
+      throw error
+    }
+    fs.unlinkSync(probe)
+  }
+}
 
 /**
  * 确保归档目录真的可写。
@@ -25,10 +49,8 @@ export function ensureWritableDirectory(directory: string): void {
     )
   }
   // 目录已存在时 mkdirSync 不会报错，但仍可能不可写，所以要实际探测一次
-  const probe = path.join(directory, `.coc-write-test-${process.pid}`)
   try {
-    fs.writeFileSync(probe, '')
-    fs.unlinkSync(probe)
+    probeDirectory(directory)
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code
     throw new AppError(
@@ -41,21 +63,23 @@ export function ensureWritableDirectory(directory: string): void {
   }
 }
 
-/** 只检查不创建，供设置页显示目录状态。 */
+/** 供设置页显示目录状态，探测时沿用实际归档的写入检查。 */
 export function inspectArchiveDirectory(directory: string): { ok: boolean; reason?: string } {
   try {
     fs.mkdirSync(directory, { recursive: true })
   } catch (error) {
     return { ok: false, reason: (error as NodeJS.ErrnoException).code ?? 'UNKNOWN' }
   }
-  const probe = path.join(directory, `.coc-write-test-${process.pid}`)
   try {
-    fs.writeFileSync(probe, '')
-    fs.unlinkSync(probe)
+    probeDirectory(directory)
     return { ok: true }
   } catch (error) {
     return { ok: false, reason: (error as NodeJS.ErrnoException).code ?? 'UNKNOWN' }
   }
+}
+
+export function combinedDirectory(archive: string): string {
+  return path.join(path.resolve(archive), '批量合成')
 }
 
 export class ArchivePathService {
@@ -81,7 +105,7 @@ export class ArchivePathService {
 
   batchFile(moduleName: string, requestedName: string): string {
     const root = path.resolve(this.rootProvider())
-    const batchRoot = path.join(root, '批量合成')
+    const batchRoot = combinedDirectory(root)
     const directory = path.join(batchRoot, sanitizeWindowsName(moduleName, '未命名模组'))
     if (!isPathInside(root, directory)) {
       throw new Error('归档目录不安全')

@@ -51,11 +51,11 @@ export function SelectField({
     return () => document.removeEventListener('mousedown', onPointerDown)
   }, [open])
 
-  // 展开时把高亮落在当前选中项上，键盘用户一打开就在自己那一项
-  useEffect(() => {
-    if (open) setHighlight(selectedIndex)
-    else setHighlight(-1)
-  }, [open, selectedIndex])
+  // Open and select in the same event, so a late effect cannot undo Home or End.
+  const openList = (): void => {
+    setHighlight(selectedIndex)
+    setOpen(true)
+  }
 
   // 高亮项滚进可视区，长列表用键盘移动时不会「选中了却看不见」
   useEffect(() => {
@@ -73,6 +73,7 @@ export function SelectField({
     if (event.key === 'Escape') {
       if (open) {
         event.preventDefault()
+        event.stopPropagation()
         setOpen(false)
       }
       return
@@ -80,7 +81,7 @@ export function SelectField({
     if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault()
       if (!open) {
-        setOpen(true)
+        openList()
         return
       }
       const target = options[highlight]
@@ -91,14 +92,14 @@ export function SelectField({
     if (event.key === 'ArrowDown') {
       event.preventDefault()
       if (!open) {
-        setOpen(true)
+        openList()
         return
       }
       setHighlight((current) => (current + 1) % options.length)
     } else if (event.key === 'ArrowUp') {
       event.preventDefault()
       if (!open) {
-        setOpen(true)
+        openList()
         return
       }
       setHighlight((current) => (current <= 0 ? options.length - 1 : current - 1))
@@ -124,7 +125,8 @@ export function SelectField({
           aria-expanded={open}
           aria-controls={id + '-list'}
           aria-label={ariaLabel ?? label}
-          onClick={() => setOpen((current) => !current)}
+          aria-activedescendant={open && options[highlight] ? id + '-item-' + highlight : undefined}
+          onClick={() => open ? setOpen(false) : openList()}
         >
           <span className="select-value">{selected?.label ?? ''}</span>
           <span className="select-caret" aria-hidden="true">
@@ -137,11 +139,15 @@ export function SelectField({
               <li
                 key={option.value || '\u0000empty'}
                 role="option"
+                id={id + '-item-' + index}
                 aria-selected={option.value === value}
                 className={index === highlight ? 'active' : undefined}
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={() => commit(option.value)}
-                onMouseEnter={() => setHighlight(index)}
+                onPointerMove={(event) => {
+                  // A list opening under a stationary cursor emits mouseenter without a move.
+                  if (event.pointerType === 'mouse' && highlight !== index) setHighlight(index)
+                }}
               >
                 {option.label}
               </li>

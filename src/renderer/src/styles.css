@@ -393,11 +393,16 @@ body,
 }
 
 .detail-search-results ul {
+  content-visibility: auto;
   display: grid;
   gap: 6px;
   margin: 0;
   padding: 0;
   list-style: none;
+}
+
+.detail-search-results ul + ul {
+  margin-top: 6px;
 }
 
 .detail-search-hit {
@@ -538,6 +543,44 @@ body,
 .records-content {
   scrollbar-width: auto;
 }
+/* 档案使用主工作区，切换栏目时只滚动正文，保留顶部选项。 */
+.content.journal-content {
+  display: flex;
+  overflow: hidden;
+  padding-bottom: 22px;
+}
+.journal-content > .jr-panel {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  container-type: inline-size;
+}
+.journal-content .jr-scroll {
+  flex: 1;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+/* 桌面档案对齐栏目左边缘，报告表单和预览共用正文的可用宽度。 */
+.journal-content .annual-page,
+.journal-content .jr-panel .annual-preview {
+  max-width: none;
+  margin-inline: 0;
+}
+/* 以面板内宽为准，避免正文滚动条挤窄月份栏。半幅减去单侧内边距、列间距和半个关闭按钮。 */
+.journal-content .jr-panel .jr-month {
+  width: calc(50cqi - 20px - 10px - var(--jr-control) / 2);
+  margin-inline: 0;
+  column-gap: 0;
+}
+/* 让可见边框与上方栏目两端对齐，保留箭头原有的点击区。 */
+.journal-content .jr-panel .jr-month > button:first-child {
+  margin-inline-start: calc(-1 * var(--frame-edge, 0px));
+}
+.journal-content .jr-panel .jr-month > button:last-child {
+  justify-self: end;
+  margin-inline-end: calc(-1 * var(--frame-edge, 0px));
+}
 .content::-webkit-scrollbar {
   width: 16px;
 }
@@ -624,7 +667,7 @@ body,
   bottom: calc(var(--window-gutter, 0px) + 20px);
   left: auto;
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: 14px;
   max-width: 460px;
   margin: 0;
@@ -643,17 +686,24 @@ body,
   font-size: calc(13px * var(--display-scale, 1));
   line-height: 1.6;
 }
-.notice button {
+.notice button:not(.secondary) {
+  display: inline-grid;
+  place-items: center;
   flex: none;
+  width: 30px;
+  height: 30px;
+  padding: 0;
   color: var(--muted);
   border: 0;
+  border-radius: 6px;
   background: transparent;
   font-size: calc(15px * var(--display-scale, 1));
   line-height: 1;
   cursor: pointer;
 }
-.notice button:hover {
+.notice button:not(.secondary):hover {
   color: var(--text);
+  background: var(--panel2);
 }
 .module-list {
   display: grid;
@@ -682,6 +732,32 @@ body,
   border-radius: 0 0 12px 12px;
   scrollbar-width: thin;
   scrollbar-color: color-mix(in srgb, var(--muted) 45%, transparent) transparent;
+}
+/* Reserve readable record titles at the minimum window width. Let export
+ * actions use the remaining space and wrap inside their own cell. */
+@media (max-width: 1180px) {
+  .module-records-scroll table {
+    table-layout: fixed;
+  }
+  .module-records-scroll th,
+  .module-records-scroll td {
+    padding-inline: 6px;
+  }
+  .module-records-scroll th:nth-child(2) {
+    width: 22%;
+  }
+  .module-records-scroll th:nth-child(3) {
+    width: calc(52px + 4.5em);
+  }
+  .module-records-scroll th:nth-child(4) {
+    width: 8.4em;
+  }
+  .module-records-scroll .record-name {
+    overflow-wrap: anywhere;
+  }
+  .module-records-scroll .row-actions {
+    min-width: 0;
+  }
 }
 .module-records-viewport {
   max-height: 690px;
@@ -738,6 +814,8 @@ body,
 }
 .module-name,
 .record-name {
+  min-width: 24px;
+  min-height: 24px;
   padding: 0;
   border: 0;
   background: transparent;
@@ -921,9 +999,18 @@ th {
   font-size: calc(12px * var(--display-scale, 1));
   font-weight: 650;
 }
+.form-grid .checkbox-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  margin: 0;
+  line-height: 1.5;
+  cursor: pointer;
+}
 .message-editor-fields input,
 .message-editor-fields textarea,
-.form-grid input,
+.form-grid input:where(:not([type='checkbox'], [type='radio'])),
 .form-grid textarea,
 .form-grid select {
   width: 100%;
@@ -990,8 +1077,9 @@ th {
 }
 
 .character-card-main {
-  display: grid;
-  gap: 7px;
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
   padding: 0;
   text-align: left;
   background: transparent;
@@ -999,11 +1087,29 @@ th {
   cursor: pointer;
 }
 
-.character-card-actions {
+.character-card-heading {
   display: flex;
+  align-items: flex-start;
   gap: 8px;
-  padding-top: 8px;
-  border-top: 1px solid var(--line);
+}
+
+.character-card-heading strong {
+  display: block;
+  line-height: 30px;
+}
+
+/* 摘要任意位置都可打开编辑器，整张卡只保留一个键盘入口。 */
+.character-card-main::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  border-radius: 13px;
+}
+
+.character-card > .character-skills {
+  margin-top: auto;
+  min-width: 0;
 }
 
 .character-card span,
@@ -1677,20 +1783,27 @@ td {
   font-size: calc(10.5px * var(--display-scale, 1));
 }
 
-.row-actions .text-button {
-  min-height: 26px;
-  padding: 3px 8px;
-  font-size: calc(11.5px * var(--display-scale, 1));
-}
-
 .module-name {
   font-size: calc(14px * var(--display-scale, 1));
 }
 
+.row-actions .text-button,
 .module-actions .text-button {
-  min-height: 28px;
-  padding: 4px 9px;
+  padding: 3px 9px;
+  line-height: 1.25;
   font-size: calc(13px * var(--display-scale, 1));
+}
+
+.row-actions .text-button {
+  padding-inline: 8px;
+  font-size: calc(12px * var(--display-scale, 1));
+}
+
+.row-actions .icon-button,
+.module-actions .icon-button {
+  flex: none;
+  height: 30px;
+  line-height: 1.2;
 }
 
 .module-actions .danger {
@@ -1796,13 +1909,19 @@ td {
   min-width: 760px;
 }
 
-.weapon-row label,
-.character-detail-grid label {
+.weapon-row label {
   display: grid;
   gap: 5px;
   color: var(--muted);
   font-size: calc(11px * var(--display-scale, 1));
   font-weight: 600;
+}
+
+.character-detail-grid .background-field {
+  /* Match the equipment fields and inherit the application display scale. */
+  font: inherit;
+  min-width: 0;
+  gap: 5px;
 }
 
 .weapon-row input,
@@ -1858,10 +1977,6 @@ td {
   white-space: nowrap;
 }
 
-.character-card-main {
-  padding-top: 22px;
-}
-
 .character-skills {
   color: var(--muted);
   font-size: calc(11.5px * var(--display-scale, 1));
@@ -1869,11 +1984,6 @@ td {
 }
 
 /* ============ 0.4.0 adjustments ============ */
-
-/* character card: delete button moves to the bottom-right */
-.character-card-actions {
-  justify-content: flex-end;
-}
 
 .character-card-head {
   right: 86px;
@@ -1938,6 +2048,11 @@ td {
 .combo-list li:hover,
 .combo-list li.active {
   background: var(--accent-soft);
+}
+
+/* Keep the keyboard selection unambiguous under a stationary pointer. */
+.select-field .combo-list:has(li.active) li:hover:not(.active) {
+  background: transparent;
 }
 
 /*
@@ -2076,8 +2191,18 @@ input[type='radio'] {
   margin: 0;
 }
 
+.export-dialog .ep-box {
+  padding: 0;
+}
+
+.export-dialog .ep-checks label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
 /* module editor: inputs and their delete icons share one height */
-.form-grid input,
+.form-grid input:where(:not([type='checkbox'], [type='radio'])),
 .form-grid select {
   min-height: 34px;
   padding: 7px 10px;
@@ -2105,6 +2230,7 @@ input[type='radio'] {
 /* confirmation dialogs: identical buttons */
 .modal-actions .secondary,
 .modal-actions .primary,
+.modal-actions .delete-line,
 .modal-actions .danger-button {
   min-height: 34px;
   padding: 7px 16px;
@@ -2197,10 +2323,6 @@ td {
   scroll-snap-align: initial;
 }
 
-.character-card-main {
-  padding-top: 48px;
-}
-
 .edition-badge {
   top: 14px;
   right: 14px;
@@ -2219,11 +2341,6 @@ td {
 
 .character-card-head > span {
   max-width: 70px;
-}
-
-.character-card-actions {
-  justify-content: flex-end;
-  margin-top: auto;
 }
 
 @media (max-width: 1460px) {
@@ -2440,23 +2557,23 @@ td input[type='checkbox'] {
   max-width: 92px;
 }
 
-.character-card-main {
-  padding-top: 68px;
-}
-
-.character-card-actions {
-  margin-top: auto;
-  padding-top: 14px;
-}
-
 /* ============ 0.5.0 feedback pass: character editor controls ============ */
-.character-editor .neutral-delete {
-  width: 28px;
-  min-height: 28px;
-  color: var(--muted);
+/* Keep the compact 22px outline and extend the hit target inside the action cell. */
+.character-editor .neutral-delete { width: 22px; min-width: 22px; min-height: 22px; height: 22px;
+  position: relative;
+  padding: 3px;
+  color: color-mix(in srgb, var(--muted) 70%, var(--panel));
   background: transparent;
-  border-color: var(--line);
+  border-color: color-mix(in srgb, var(--line) 72%, var(--panel));
 }
+
+.character-editor .neutral-delete::after {
+  content: '';
+  position: absolute;
+  inset: -4px;
+}
+
+.character-editor .neutral-delete svg { width: 12px; height: 12px; stroke-width: 1.5; }
 
 .character-editor .neutral-delete:hover {
   color: var(--text);
@@ -2542,21 +2659,16 @@ grid-row:6;
 .nav-item { min-height: 44px; font-size: calc(16px * var(--display-scale, 1)); line-height: 1.35; }
 .character-card-head { top: 14px; right: auto; left: 14px; width: 92px; justify-content: flex-start; text-align: left; }
 .character-card-head > span { max-width: 92px; text-align: left; }
-.character-card-main { padding-top: 56px; }
 .section-heading-with-action { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px; }
 .section-heading-with-action h3 { margin: 0; }
 .section-heading-with-action .add-item { margin: 0; }
 .background-wide { grid-column: 1; grid-row: 6; justify-self: stretch; width: auto; }
 .modal:has(.character-editor) { overflow: hidden; background-clip: padding-box; }
 .modal:has(.character-editor) > .character-editor { max-height: calc(100vh - 145px); overflow: auto; }
-.character-editor .neutral-delete { width: 22px; min-width: 22px; min-height: 22px; height: 22px; padding: 3px; color: color-mix(in srgb, var(--muted) 70%, var(--panel)); border-color: color-mix(in srgb, var(--line) 72%, var(--panel)); }
-.character-editor .neutral-delete svg { width: 12px; height: 12px; stroke-width: 1.5; }
 
 /* ============ 0.5.1 feedback pass ============ */
 .edition-badge { width: auto; min-width: 0; padding: 3px 10px; white-space: nowrap; }
 .character-card { height: 196px; min-height: 196px; }
-.character-card-main { padding-top: 48px; gap: 8px; }
-.character-card-actions { margin-top: auto; padding-top: 10px; }
 .story-textarea { height: 120px; min-height: 120px; max-height: 160px; resize: vertical; }
 .modal:has(.character-editor) { display: flex; flex-direction: column; }
 .modal:has(.character-editor) > .character-editor { min-height: 0; flex: 1 1 auto; }
@@ -2568,8 +2680,6 @@ grid-row:6;
 .character-card-head { position: relative; inset: auto; width: auto; min-height: 28px; margin-bottom: 2px; display: flex; align-items: center; justify-content: space-between; text-align: left; }
 .character-card-head > span:first-child { min-width: 0; max-width: calc(100% - 108px); text-align: left; }
 .character-card-head .edition-badge { position: static; flex: 0 0 auto; }
-.character-card-main { padding-top: 0; flex: 0 0 auto; align-content: start; gap: 8px; }
-.character-card-actions { margin-top: auto; padding-top: 10px; }
 
 /* ============ 0.5.3 feedback pass ============ */
 .module-remove { color: var(--muted); background: var(--panel); border-color: var(--line); }
@@ -2579,8 +2689,7 @@ grid-row:6;
 /* 0.6.3：跑团记录汇总里的删除按钮统一成方形的灰色 ×，
    高度沿用 30px，宽度取同值成为正方形，视觉与模组编辑里的 × 一致。 */
 .row-actions .module-remove,
-.module-actions .module-remove,
-.character-card-actions .module-remove {
+.module-actions .module-remove {
   flex: none;
   width: 30px;
   min-width: 30px;
@@ -2590,10 +2699,13 @@ grid-row:6;
   border-radius: 8px;
 }
 
-/* ============ 0.5.4 feedback pass ============ */
-/* move the card divider and its delete button closer to the card bottom */
-/* the min-height keeps the card the same size while the group slides down */
-.character-card { min-height: 216px; padding-bottom: 4px; }
+.character-card {
+  isolation: isolate;
+  min-height: 172px;
+  padding-bottom: 14px;
+  gap: 7px;
+  overflow-wrap: anywhere;
+}
 
 
 /* ============ 跑团闲记 ============ */
@@ -2824,9 +2936,9 @@ grid-row:6;
   position: absolute;
   top: -6px;
   right: -6px;
-  width: 20px;
-  min-height: 20px;
-  height: 20px;
+  width: 30px;
+  min-height: 30px;
+  height: 30px;
   padding: 0;
   background: var(--panel);
 }
@@ -3052,17 +3164,17 @@ grid-row:6;
 
 .module-search-box .module-search {
   width: 100%;
-  padding-right: 30px;
+  padding-right: 34px;
 }
 
 .module-search-clear {
   position: absolute;
   top: 50%;
-  right: 5px;
+  right: 3px;
   display: grid;
   place-items: center;
-  width: 24px;
-  height: 24px;
+  width: 28px;
+  height: 28px;
   padding: 0;
   color: var(--muted);
   background: transparent;
@@ -3341,7 +3453,10 @@ grid-row:6;
 /* 桌面图标式的网格：缩略图 + 名称 */
 .resource-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
+  /* 四个 24px 操作位、三处 2px 间距及两侧各 5px。将余宽分到列间，避免卡片出现分数像素差。 */
+  grid-template-columns: repeat(auto-fill, 112px);
+  grid-auto-rows: 1fr;
+  justify-content: space-between;
   gap: 10px;
   margin-top: 10px;
 }
@@ -3560,11 +3675,19 @@ body[data-dragging='true'] .resource-tile[data-dragging='true'] {
 }
 
 .resource-tile-actions .icon-button {
+  position: relative;
   width: 100%;
   min-width: 0;
   height: 24px;
   min-height: 24px;
   background: var(--panel);
+}
+
+/* 圆角外的四角也要能点，保留相邻按钮的间隔及悬停前的禁用状态。 */
+.resource-tile-actions button.icon-button::before {
+  content: '';
+  position: absolute;
+  inset: -1.5px;
 }
 
 /*
@@ -3914,6 +4037,8 @@ body[data-dragging='true'] .resource-tile[data-dragging='true'] {
 }
 
 .mindmap-hit {
+  min-width: 28px;
+  min-height: 28px;
   max-width: 260px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -4082,6 +4207,15 @@ body[data-dragging='true'] .resource-tile[data-dragging='true'] {
 .detail-meta .organize-button { margin-left: auto; color: var(--accent); }
 .modal-actions .delete-line { color: var(--danger); margin-right: auto; }
 .log-preview article p { white-space: pre-wrap; overflow-wrap: anywhere; }
+.log-preview .log-batch {
+  content-visibility: auto;
+}
+/* The initial screen and explicit jump target must be readable on the first layout. */
+.log-preview .log-batch:first-child,
+.log-preview .log-batch[data-target] {
+  content-visibility: visible;
+}
+.log-preview article[data-continues],
 .log-preview article:has(+ article[data-continued]) {
   border-bottom-color: transparent;
   padding-bottom: 0;
@@ -4125,3 +4259,85 @@ body[data-dragging='true'] .resource-tile[data-dragging='true'] {
 .lb-preview .lb-sample, .lb-dialog .lb-sample { background: var(--panel2); }
 .modal:has(.lb-preview .lb-compare) { width: min(900px, 100%); }
 .settings-card:has(.lb-check) .secondary { margin-top: 12px; }
+
+
+.character-edition-row {justify-content:flex-end;gap:10px;align-items:center;flex-wrap:wrap}
+.character-edition-row > span:first-child {margin-right:auto}
+.character-edition-row > .secondary,.character-edition-row > .segmented {box-sizing:border-box;min-height:40px}
+.character-edition-row > .secondary {
+  flex: none;
+  inline-size: calc(5em + 32px);
+  white-space: nowrap;
+}
+.modal:has(.character-editor) > .modal-actions .danger-link {
+  font-weight: 600;
+}
+.notice.card-share-notice {position:fixed;top:auto;left:auto;bottom:18px;right:18px;z-index:140;display:flex;align-items:center;gap:10px;max-width:min(520px, calc(100vw - 36px));margin:0}
+.notice.card-share-notice .secondary {
+  flex: none;
+  width: auto;
+  min-width: 0;
+  min-height: 30px;
+  padding: 4px 8px;
+  white-space: nowrap;
+  font-size: calc(13px * var(--display-scale, 1));
+  color: var(--accent);
+}
+
+/* An expanded reading form scrolls as one unit, so its close button
+   never obscures the Night theme or a focused input. */
+.rc-options .rc-sheet > header {
+  position: static;
+}
+.rc-options .rc-sheet .rc-slider {
+  padding-block: 4px;
+}
+.rc-options .rc-sheet .rc-checks {
+  row-gap: 4px;
+}
+.rc-options .rc-sheet summary {
+  padding-block: 6px;
+}
+.rc-options .rc-sheet h3 {
+  margin-block: 12px 6px;
+}
+.rc-options .rc-sheet details > button {
+  min-height: 32px;
+  padding: 5px 10px;
+}
+
+
+/* Immersive mode has its own scroller. Navigating to a distant message
+   must never move the exit controls over the dialog close button. */
+.rc-focused .modal-backdrop:has(> .modal .log-preview) {
+  grid-template-columns: minmax(0, 1fr);
+}
+.rc-focused .modal-backdrop > .modal.modal-rounded-scroll:has(.log-preview) {
+  width: min(1024px, 100%);
+  max-width: calc(100vw - 60px);
+  min-width: 0;
+}
+.rc-focused .modal:has(.log-preview) > .modal-rounded-scroll__viewport {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100vh - 72px);
+}
+.rc-focused .modal:has(.log-preview) > .modal-rounded-scroll__viewport > * {
+  flex-shrink: 0;
+}
+.rc-focused .modal:has(.log-preview) > .modal-rounded-scroll__viewport > .log-preview {
+  min-height: 0;
+  flex: 1 1 auto;
+}
+.rc-focused .modal.modal-rounded-scroll:has(.log-preview) .rc-exit {
+  position: static;
+  z-index: auto;
+  box-shadow: none;
+  border-radius: 0;
+  border-bottom: 1px solid var(--line);
+  padding: 5px 20px;
+}
+.rc-focused .modal.modal-rounded-scroll:has(.log-preview) .rc-exit button {
+  min-height: 32px;
+  padding: 5px 10px;
+}

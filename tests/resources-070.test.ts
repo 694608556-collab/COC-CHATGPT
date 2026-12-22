@@ -223,9 +223,11 @@ describe('0.7.0 page wiring', () => {
   const ipc = read('src/main/ipc.ts')
 
   it('puts the resources page between characters and notes in the sidebar', () => {
-    const marker = "(['records', 'characters', 'resources', 'notes', 'settings'] as const)"
+    const marker = "(['records', 'characters', 'journal', 'resources', 'notes', 'settings'] as const)"
     expect(app).toContain(marker)
     const order = app.slice(app.indexOf(marker), app.indexOf(marker) + 200)
+    expect(order.indexOf("'characters'")).toBeLessThan(order.indexOf("'journal'"))
+    expect(order.indexOf("'journal'")).toBeLessThan(order.indexOf("'resources'"))
     expect(order.indexOf("'characters'")).toBeLessThan(order.indexOf("'resources'"))
     expect(order.indexOf("'resources'")).toBeLessThan(order.indexOf("'notes'"))
   })

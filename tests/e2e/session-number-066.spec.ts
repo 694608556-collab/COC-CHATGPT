@@ -29,8 +29,9 @@ function cleanEnvironment(dataDirectory: string): Record<string, string> {
 
 async function launch(dataDirectory: string): Promise<ElectronApplication> {
   return electron.launch({
-    executablePath,
-    args: ['.', `--user-data-dir=${dataDirectory}`],
+    executablePath: process.env.COC_E2E_EXECUTABLE || executablePath,
+    args: [...(process.env.COC_E2E_EXECUTABLE ? [] : ['.']), `--user-data-dir=${dataDirectory}`,
+      ...(process.env.COC_E2E_NO_SANDBOX === '1' ? ['--no-sandbox'] : [])],
     cwd: projectRoot,
     env: cleanEnvironment(dataDirectory)
   })
@@ -128,7 +129,21 @@ test('0.6.6 no longer asks for a session number after an import renumbered the n
 
     // 保存后应接续为第 5 场
     await dialog.getByRole('button', { name: '保存场次' }).click()
-    await expect(page.getByRole('button', { name: '铸形骸第 5 场', exact: true })).toBeVisible()
+    // 新场次使用新版的纯编号名称。旧名称原样保留，界面和落盘编号均须接续为 5。
+    await expect(dialog).toBeHidden()
+    const module = page.locator('.module-card').first()
+    await expect(module.locator('.count-badge')).toHaveText('5 场')
+    await expect(module.getByRole('button', { name: '第 5 场', exact: true })).toBeVisible()
+    await expect(module.locator('.record-name')).toHaveText([...rows.map((r) => r.name), '第 5 场'])
+    const after = new DatabaseSync(databaseFile, { readOnly: true })
+    try {
+      expect(after.prepare('SELECT name, sequence_no FROM records ORDER BY sequence_no').all()).toEqual([
+        ...rows,
+        { name: '第 5 场', sequence_no: 5 }
+      ])
+    } finally {
+      after.close()
+    }
   } finally {
     await application.close()
   }

@@ -131,3 +131,32 @@ describe('SeaLogService', () => {
     expect(success.readValidCache(record.id)).toBeUndefined()
   })
 })
+
+it('isolates legacy endpoints, blocks cross-provider redirects and keeps longer bodies in SQLite and cache', async () => {
+  const module = repository.createModule({ name: '公开验证', playStatus: 'not_started' })
+  const record = repository.createRecord({
+    moduleId: module.id,
+    link: 'https://log.dice.zone/?key=test#example'
+  })
+  let calls = 0
+  const service = new SeaLogService(repository, path.join(directory, 'cache'), async (input, init) => {
+    expect(String(input)).toBe('https://log-api.dice.zone/api/dice/load_data?key=test&password=example')
+    expect(init?.redirect).toBe('manual')
+    calls++
+    if (calls === 3) return Response.redirect('https://dice-api.weizaima.com/dice/api/load_data')
+    const items = [{ message: '公开消息一' }, { message: '公开消息二' }].slice(0, calls === 1 ? 2 : 1)
+    const data = zlib.deflateSync(Buffer.from(JSON.stringify({ items }))).toString('base64')
+    return new Response(JSON.stringify({ client: 'SealDice', data }))
+  })
+  const first = await service.probe(record.id)
+  expect(first.rawContent?.messages).toHaveLength(2)
+  const short = await service.probe(record.id)
+  expect(short.status).toBe('fetch_failed')
+  expect(short.lastError).toContain('2 条减至 1 条')
+  expect(short.rawContent).toEqual(first.rawContent)
+  expect(short.fetchedAt).toBe(first.fetchedAt)
+  expect(service.readValidCache(record.id)?.messages).toHaveLength(2)
+  await expect(service.probe(record.id)).rejects.toThrow('拒绝跨来源')
+  expect(calls).toBe(3)
+  expect(repository.findRecord(record.id).rawContent).toEqual(first.rawContent)
+})

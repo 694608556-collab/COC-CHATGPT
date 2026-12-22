@@ -1,7 +1,9 @@
 import type { Coc7ImportSummary } from '../../../shared/coc7-import'
-import { useState } from 'react'
+import { saveCharacterImage } from '../long-image'
+import { useRef, useState } from 'react'
+import { useImageNotice } from './useImageNotice'
 import type { CharacterData, ModuleRecord } from '../../../shared/types'
-import { calculateDerived, convertCharacterEdition, createSkill } from '../../../shared/coc-rules'
+import { calculateDerived, convertCharacterEdition, createSkill, skillFinal } from '../../../shared/coc-rules'
 import { DialogShell } from './DialogShell'
 import { PlusIcon, XIcon } from './Icons'
 import { NameSuggestField } from './NameSuggestField'
@@ -44,30 +46,43 @@ export function CharacterEditor({
   modules,
   onClose,
   onSave,
+  onOpenCareer,
   onDelete,
+  isNew = false,
+  saveError,
   importSummary
 }: {
   character: CharacterData
   modules: ModuleRecord[]
   onClose(): void
-  onSave(data: CharacterData): void | Promise<void>
+  onSave(data: CharacterData, asCopy?: boolean): void | Promise<void>
+  onOpenCareer?(): void
   onDelete?(): void
+  isNew?: boolean
+  saveError?: string
   /** 七版导入的待补填字段，仅在草稿存在。 */
   importSummary?: Coc7ImportSummary
 }): React.JSX.Element {
-  const [draft, setDraft] = useState(() => {
-    const next = structuredClone(character)
-    next.skills = next.skills.map((skill) => ({
-      ...skill,
-      occupation: 0,
-      interest: 0,
-      growth: 0
-    }))
-    return next
-  })
+  const [draft, setDraft] = useState(() => structuredClone(character))
+  const canSaveCopy = !isNew && !!saveError
 
+  const [drawing, setDrawing] = useState(false)
+  const { imageNotice, saveWithNotice } = useImageNotice()
+  const drawCard = async () => {
+    if (drawing) return
+    setDrawing(true)
+    try {
+      await saveWithNotice(() => saveCharacterImage(draft, modules, isNew || canSaveCopy))
+    } finally {
+      setDrawing(false)
+    }
+  }
   const [issues, setIssues] = useState(importSummary?.issues ?? [])
   const [saving, setSaving] = useState(false)
+  const pending = useRef(false)
+  const close = () => {
+    if (!pending.current) onClose()
+  }
   const activeIssues = issues.filter(
     (issue) =>
       !issue.key.startsWith('skill:') || draft.skills.some((skill) => issue.key === `skill:${skill.id}`)
@@ -90,12 +105,14 @@ export function CharacterEditor({
   }
 
   /** 防止重复提交；失败由父级显示错误且保留草稿。@returns 无返回值。 */
-  const saveDraft = async (): Promise<void> => {
-    if (saving || activeIssues.length) return
+  const saveDraft = async (asCopy = false): Promise<void> => {
+    if (pending.current || activeIssues.length) return
+    pending.current = true
     setSaving(true)
     try {
-      await onSave(draft)
+      await onSave(draft, asCopy)
     } finally {
+      pending.current = false
       setSaving(false)
     }
   }
@@ -129,8 +146,9 @@ export function CharacterEditor({
   ]
 
   return (
-    <DialogShell title="调查员角色卡" onClose={onClose} wide>
-      <div className="character-editor">
+    <DialogShell title="调查员角色卡" onClose={close} wide>
+      {imageNotice}
+      <div className="character-editor" inert={saving}>
         {importSummary && (
           <p>
             七版角色卡导入预览：请检查后保存；取消不会新增角色。已跳过 {importSummary.skippedSkills} 项低于 15
@@ -139,6 +157,21 @@ export function CharacterEditor({
         )}
         <div className="character-edition-row">
           <span>COC 第{draft.edition === 7 ? '七' : '六'}版</span>
+          {onOpenCareer && (
+            <button className="secondary" disabled={drawing || saving} onClick={onOpenCareer}>
+              调查员生涯
+            </button>
+          )}
+          {!importSummary && (
+            <button
+              className="secondary"
+              disabled={drawing || saving}
+              title="按当前内容生成 PNG，含背景详情与经历，仅保存到本机"
+              onClick={() => void drawCard()}
+            >
+              {drawing ? '正在生成…' : '生成长图'}
+            </button>
+          )}
           <div className="segmented">
             <button
               className={draft.edition === 7 ? 'active' : ''}
@@ -339,13 +372,13 @@ export function CharacterEditor({
                 <input
                   aria-label={`技能${index + 1}点数`}
                   type="number"
-                  {...numericProps(`skill:${skill.id}`, skill.base)}
+                  {...numericProps(`skill:${skill.id}`, skillFinal(skill))}
                   min="0"
                   onChange={(event) => {
                     setDraft({
                       ...draft,
                       skills: draft.skills.map((item, i) =>
-                        i === index ? { ...item, base: Number(event.target.value) } : item
+                        i === index ? { ...item, base: Number(event.target.value), occupation: 0, interest: 0, growth: 0 } : item
                       )
                     })
                     resolveIssue(`skill:${skill.id}`, event.target.value)
@@ -435,6 +468,24 @@ export function CharacterEditor({
           />
         </section>
       </div>
+      {saveError && (
+        <div className="import-field-warning" role="alert" style={{ flexShrink: 0, color: 'var(--danger)' }}>
+          {saveError}
+          {selectedModules.length < draft.moduleIds.length && (
+            <button
+              className="secondary"
+              disabled={saving}
+              onClick={() => {
+                const live = new Set(modules.map((item) => item.id))
+                const moduleIds = draft.moduleIds.filter((id) => live.has(id))
+                setDraft({ ...draft, moduleIds, moduleId: moduleIds[0] })
+              }}
+            >
+              移除失效关联
+            </button>
+          )}
+        </div>
+      )}
       {activeIssues.length > 0 && (
         <div className="import-field-warning" role="status">
           导入待补填提醒：
@@ -444,12 +495,17 @@ export function CharacterEditor({
       {importSummary && importSummary.warnings.length > 0 && <p>{importSummary.warnings.join('；')}</p>}
       <footer className="modal-actions">
         {onDelete && (
-          <button className="danger-link" onClick={onDelete}>
+          <button className="danger-link" disabled={drawing || saving} onClick={onDelete}>
             删除角色卡
           </button>
         )}
         <span className="spacer" />
-        <button className="secondary" onClick={onClose}>
+        {canSaveCopy && (
+          <button className="secondary" disabled={saving} onClick={() => void saveDraft(true)}>
+            另存为新卡
+          </button>
+        )}
+        <button className="secondary" disabled={saving} onClick={close}>
           取消
         </button>
         <button

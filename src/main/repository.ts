@@ -1,8 +1,10 @@
+import { readTravel, revisions, mergeLibrary, storedModuleIds } from '../shared/transfer'
 import {
   applyLogAction, hasLogEdits, prepareManual, reconcileLog, type LogAction, type ManualFormat
 } from '../shared/logbook'
 import { editBodyText } from '../shared/body-text-edit'
 import { randomUUID } from 'node:crypto'
+import type { WorkspaceUpdate } from '../shared/workspace-view'
 import type { StatementSync } from 'node:sqlite'
 import type {
   AppSettings,
@@ -27,6 +29,7 @@ import { calculateDerived, convertCharacterEdition, createEmptyCharacter } from 
 import { sessionNameFor, sessionNumberFromName } from '../shared/session-number'
 import { realignRecordSequences } from './database'
 import type { AppDatabase } from './database'
+import { TableImportService } from './table-import-service'
 
 function now(): string {
   return new Date().toISOString()
@@ -37,7 +40,7 @@ function nextRecordVersion(previous: string): string {
   return new Date(Number.isFinite(last) ? Math.max(Date.now(), last + 1) : Date.now()).toISOString()
 }
 
-function recordConflict(): AppError {
+export function recordConflict(): AppError {
   return new AppError('MESSAGE_CONFLICT', 'DATA', '数据已变化，请取消后重新打开正文。')
 }
 
@@ -75,14 +78,8 @@ function cleanPairs(values: ParticipantPair[]): ParticipantPair[] {
     .filter((pair) => pair.pc || pair.pl || pair.characterId)
 }
 
-function normalizeCharacter(value: CharacterData): CharacterData {
-  const moduleIds = [
-    ...new Set(
-      (Array.isArray(value.moduleIds) ? value.moduleIds : value.moduleId ? [value.moduleId] : []).filter(
-        Boolean
-      )
-    )
-  ]
+function normalizeCharacter(value: CharacterData, validIds?: Set<string>): CharacterData {
+  const moduleIds = [...new Set(storedModuleIds(value).filter((id) => id && (!validIds || validIds.has(id))))]
   return { ...value, moduleIds, moduleId: moduleIds[0] }
 }
 
@@ -182,6 +179,7 @@ function defaultSettings(archiveDirectory: string): AppSettings {
 }
 
 export class AppRepository {
+  readonly tables: TableImportService
   private readonly connection
 
   constructor(
@@ -189,6 +187,9 @@ export class AppRepository {
     private readonly fallbackArchiveDirectory: string
   ) {
     this.connection = database.connection
+    this.tables = new TableImportService(database, this)
+    // A backup reader must never modify settings, reconcile groups or run migrations.
+    if (database.readOnly) return
     this.ensureSettings()
     // 老库、从备份恢复的库、或被外部工具改过的库，都可能留下「分组既有资料
     // 又被标记为已移除」这种不一致状态。启动时纠正一次，否则那个分组是
@@ -222,7 +223,8 @@ export class AppRepository {
     // 那个分组始终「靠有资料这条例外才显示」，资料一被拖空就消失
     // ——正是用户反复反馈的「A 模组条目直接消失」。
     const legacy = current.hiddenResourceModules ?? []
-    if (!hidden.length && !legacy.length) return current
+    const retained = current.retainedResourceGroups ?? []
+    if (!hidden.length && !legacy.length && !retained.length) return current
     const known = new Set(
       this.connection
         .prepare('SELECT id FROM modules')
@@ -254,31 +256,92 @@ export class AppRepository {
     // 这样历史数据被真正收敛，而不是每次读取再合并回来。
     const legacyKept = legacy.filter((key) => keep(key) && !next.includes(key))
     const merged = [...next, ...legacyKept]
+    const removed = new Set(merged)
+    const empty = retained.filter((id) => keep(id) && !removed.has(id))
     if (
       merged.length === hidden.length &&
+      empty.length === retained.length &&
       legacy.length === 0 &&
       merged.every((key, index) => key === hidden[index])
     ) {
       return current
     }
     // 一次性把旧字段清空，避免它继续把已清除的标记带回来
-    return this.updateSettings({ hiddenResourceGroups: merged, hiddenResourceModules: [] })
+    return this.updateSettings({
+      hiddenResourceGroups: merged,
+      hiddenResourceModules: [],
+      retainedResourceGroups: empty
+    })
   }
 
   snapshot(): AppSnapshot {
-    const modules = this.connection
-      .prepare('SELECT * FROM modules ORDER BY sort_order')
-      .all()
-      .map((row) => rowToModule(row as Record<string, unknown>))
     const records = this.connection
       .prepare('SELECT * FROM records ORDER BY module_id, sort_order')
       .all()
       .map((row) => rowToRecord(row as Record<string, unknown>))
+    return this.withRecords(records)
+  }
+
+  private lastView?: { cursor: string; dataVersion: number }
+
+  /**
+   * Temporary triggers belong to this connection. Dirty IDs roll back with their SQL
+   * writes and also cover replacement and backup restore with unchanged timestamps.
+   * A reload, missed response, or commit by a different connection sends all bodies.
+   */
+  workspaceView(previous?: string): WorkspaceUpdate {
+    if (!this.lastView) {
+      this.connection.exec(`
+        CREATE TEMP TABLE IF NOT EXISTS coc_view_changes (id TEXT PRIMARY KEY);
+        CREATE TEMP TRIGGER IF NOT EXISTS coc_view_insert AFTER INSERT ON main.records BEGIN
+          INSERT INTO coc_view_changes VALUES(NEW.id) ON CONFLICT(id) DO NOTHING;
+        END;
+        CREATE TEMP TRIGGER IF NOT EXISTS coc_view_update
+        AFTER UPDATE OF id,raw_json,manual_content ON main.records BEGIN
+          INSERT INTO coc_view_changes VALUES(NEW.id) ON CONFLICT(id) DO NOTHING;
+        END;
+      `)
+    }
+    this.connection.exec('SAVEPOINT coc_workspace_view')
+    try {
+      const dataVersion = Number(this.connection.prepare('PRAGMA main.data_version').get()?.data_version)
+      const reuse = this.lastView && previous === this.lastView.cursor && dataVersion === this.lastView.dataVersion
+      const records = this.connection.prepare(`
+        SELECT id, module_id, name, sequence_no, link, source_type, status, previous_status,
+               play_date, date_source, fetched_at, cache_source_url, last_error, sort_order, created_at, updated_at
+        FROM records ORDER BY module_id, sort_order
+      `).all().map(rowToRecord)
+      const bodies = this.connection.prepare(reuse
+        ? 'SELECT id, raw_json, manual_content FROM records WHERE id IN (SELECT id FROM temp.coc_view_changes)'
+        : 'SELECT id, raw_json, manual_content FROM records'
+      ).all().map((row) => ({
+        id: String(row.id),
+        rawJson: typeof row.raw_json === 'string' ? row.raw_json : undefined,
+        manualContent: row.manual_content == null ? undefined : String(row.manual_content)
+      }))
+      const headers = this.withRecords(records)
+      const cursor = randomUUID()
+      this.connection.exec('DELETE FROM temp.coc_view_changes; RELEASE coc_workspace_view')
+      this.lastView = { cursor, dataVersion }
+      return { cursor, previous: reuse ? previous : undefined, headers, bodies }
+    } catch (error) {
+      this.connection.exec('ROLLBACK TO coc_workspace_view; RELEASE coc_workspace_view')
+      throw error
+    }
+  }
+
+  private withRecords(records: SessionRecord[]): AppSnapshot {
+    const modules = this.connection
+      .prepare('SELECT * FROM modules ORDER BY sort_order')
+      .all()
+      .map((row) => rowToModule(row as Record<string, unknown>))
+    // Older versions cleared module_id but left stale IDs in the character JSON.
+    const existingIds = new Set(modules.map(m => m.id))
     const characters = this.connection
       .prepare('SELECT data_json FROM characters ORDER BY created_at')
       .all()
       .map((row) =>
-        normalizeCharacter(parseJson((row as Record<string, unknown>).data_json, {} as CharacterData))
+        normalizeCharacter(parseJson((row as Record<string, unknown>).data_json, {} as CharacterData), existingIds)
       )
     const archiveEntries = this.connection
       .prepare('SELECT * FROM archive_entries ORDER BY created_at')
@@ -323,6 +386,13 @@ export class AppRepository {
       | undefined
     const settings = parseJson(row?.data_json, defaultSettings(this.fallbackArchiveDirectory))
     settings.filterPreset = readingPreset({ ...DEFAULT_FILTER_PRESET, hideEmpty: true, ...settings.filterPreset })
+    // 此字段只保存模组键。旧备份没有它，未归属分组仍由原有的隐藏列表决定。
+    if (settings.retainedResourceGroups !== undefined) {
+      const ids = Array.isArray(settings.retainedResourceGroups) ? settings.retainedResourceGroups : []
+      settings.retainedResourceGroups = [...new Set(ids.filter(
+        (id) => typeof id === 'string' && id.trim() && id !== UNASSIGNED_GROUP
+      ))]
+    }
     /**
      * 0.7.0 用 hiddenResourceModules 存「已移除的分组」，0.7.1 改名为
      * hiddenResourceGroups（因为未归属分组没有模组 id，也要能记进来）。
@@ -345,9 +415,12 @@ export class AppRepository {
         hiddenResourceGroups: merged,
         hiddenResourceModules: []
       }
-      this.connection
-        .prepare('UPDATE settings SET data_json = ?, updated_at = ? WHERE id = 1')
-        .run(JSON.stringify(next), now())
+      // Read-only backup connections see the merged fields without migrating the live database.
+      if (!this.database.readOnly) {
+        this.connection
+          .prepare('UPDATE settings SET data_json = ?, updated_at = ? WHERE id = 1')
+          .run(JSON.stringify(next), now())
+      }
       return next
     }
     return { ...settings, hiddenResourceGroups: merged }
@@ -391,7 +464,10 @@ export class AppRepository {
     if (this.groupHasResources(moduleId)) return current
     const hidden = new Set(current.hiddenResourceGroups ?? [])
     hidden.add(moduleId)
-    return this.updateSettings({ hiddenResourceGroups: [...hidden] })
+    return this.updateSettings({
+      hiddenResourceGroups: [...hidden],
+      retainedResourceGroups: current.retainedResourceGroups?.filter((id) => id !== moduleId)
+    })
   }
 
   /** 某个分组名下是否还有资料（未归属分组用 UNASSIGNED_GROUP 判断） */
@@ -411,7 +487,22 @@ export class AppRepository {
   showResourceGroup(moduleId: string): AppSettings {
     const current = this.getSettings()
     const hidden = (current.hiddenResourceGroups ?? []).filter((id) => id !== moduleId)
-    return this.updateSettings({ hiddenResourceGroups: hidden })
+    const retained = current.retainedResourceGroups?.filter((id) => id !== moduleId)
+    if (hidden.length === current.hiddenResourceGroups?.length &&
+        retained?.length === current.retainedResourceGroups?.length) return current
+    return this.updateSettings({ hiddenResourceGroups: hidden, retainedResourceGroups: retained })
+  }
+
+  /** 仅当最后一条资料离开时保留空分组，和资料写入处于同一事务。 */
+  private retainEmptiedGroup(moduleId: string | undefined): void {
+    if (!moduleId || this.groupHasResources(moduleId)) return
+    const current = this.getSettings()
+    const retained = new Set(current.retainedResourceGroups ?? [])
+    retained.add(moduleId)
+    this.updateSettings({
+      retainedResourceGroups: [...retained],
+      hiddenResourceGroups: current.hiddenResourceGroups?.filter((id) => id !== moduleId)
+    })
   }
 
   createModule(input: {
@@ -491,13 +582,17 @@ export class AppRepository {
 
   deleteModule(id: string): void {
     this.database.transaction(() => {
-      this.connection
-        .prepare(
-          "UPDATE characters SET module_id = NULL, data_json = json_set(data_json, '$.moduleId', NULL) WHERE module_id = ?"
-        )
-        .run(id)
+      const live = this.liveModuleIds()
+      live.delete(id)
+      for (const row of this.connection.prepare('SELECT data_json FROM characters').all()) {
+        const current = JSON.parse(String(row.data_json)) as CharacterData
+        if (current.moduleId !== id && !current.moduleIds?.includes(id)) continue
+        const retained = normalizeCharacter(current, live)
+        this.writeCharacter({ ...retained, updatedAt: nextRecordVersion(current.updatedAt) })
+      }
       this.connection.prepare('DELETE FROM modules WHERE id = ?').run(id)
       this.compactOrders('modules', 'sort_order')
+      this.reconcileResourceGroups()
     })
   }
 
@@ -511,6 +606,7 @@ export class AppRepository {
     link?: string
     manualContent?: string
     manualFormat?: ManualFormat
+    manualNames?: string[]
     playDate?: string
     sequenceNo?: number
     status?: SessionRecord['status']
@@ -593,7 +689,7 @@ export class AppRepository {
         )
       const record = this.getRecord(id)
       if (!manualContent) return record
-      const prepared = this.prepareManualRecord(record, input.manualFormat)
+      const prepared = this.prepareManualRecord(record, input.manualFormat, input.manualNames)
       if (!prepared.rawContent) return record
       this.connection.prepare('UPDATE records SET raw_json=? WHERE id=?').run(JSON.stringify(prepared.rawContent), id)
       return this.getRecord(id)
@@ -658,8 +754,8 @@ export class AppRepository {
       .map((row) => rowToRecord(row as Record<string, unknown>))
   }
 
-  private prepareManualRecord(record: SessionRecord, format?: ManualFormat): SessionRecord {
-    const prepared = prepareLog(() => prepareManual(record, format))
+  private prepareManualRecord(record: SessionRecord, format?: ManualFormat, names?: string[]): SessionRecord {
+    const prepared = prepareLog(() => prepareManual(record, format, names))
     if (!prepared.rawContent) return prepared
     return prepareLog(() => reconcileLog(prepared, undefined, this.aliasSources(record.moduleId)))
   }
@@ -701,6 +797,42 @@ export class AppRepository {
     })
   }
 
+  /** The previous version and pending cache digest commit together with the new log.
+   * File I/O is staged while rollback is still possible. No body from disk is ever imported here. */
+  commitFetchedLog(
+    id: string, patch: Parameters<AppRepository['updateRecord']>[1],
+    stage: (saved: SessionRecord) => string
+  ): SessionRecord {
+    return this.database.transaction(() => {
+      const before = this.findRecord(id)
+      if (!patch.expectedUpdatedAt || before.updatedAt !== patch.expectedUpdatedAt ||
+          before.sourceType !== 'online' || !patch.rawContent?.messages.length ||
+          patch.cacheSourceUrl !== (patch.link ?? before.link) ||
+          patch.rawContent.sourceUrl !== patch.cacheSourceUrl) throw recordConflict()
+      const saved = this.updateRecord(id, patch)
+      const digest = stage(saved)
+      this.queueCache(saved, digest, before)
+      return saved
+    })
+  }
+
+  /** Called only within the transaction writing the associated body.
+   * A restore already saves the complete pre-restore library in safety-backups. */
+  private queueCache(saved: SessionRecord, digest: string, before?: SessionRecord): void {
+    this.connection.exec('CREATE TABLE IF NOT EXISTS pending_log_cache (record_id TEXT PRIMARY KEY REFERENCES records(id) ON DELETE CASCADE, revision TEXT NOT NULL, digest TEXT NOT NULL, previous TEXT)')
+    this.connection.prepare('INSERT OR REPLACE INTO pending_log_cache(record_id,revision,digest,previous) VALUES(?,?,?,?)')
+      .run(saved.id, saved.updatedAt, digest, before?.rawContent ? JSON.stringify(before) : null)
+  }
+
+  pendingCaches(): { id: string; revision: string; digest: string }[] {
+    if (!this.connection.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pending_log_cache'").get()) return []
+    return this.connection.prepare('SELECT record_id AS id,revision,digest FROM pending_log_cache').all() as { id: string; revision: string; digest: string }[]
+  }
+
+  finishCache(id:string, revision:string):void {
+    this.connection.prepare('DELETE FROM pending_log_cache WHERE record_id=? AND revision=?').run(id,revision)
+  }
+
   updateRecord(
     id: string,
     patch: Partial<
@@ -717,7 +849,7 @@ export class AppRepository {
         | 'lastError'
         | 'cacheSourceUrl'
       >
-    > & { manualFormat?: ManualFormat; expectedUpdatedAt?: string }
+    > & { manualFormat?: ManualFormat; manualNames?: string[]; expectedUpdatedAt?: string }
   ): SessionRecord {
     const current = this.getRecord(id)
     if (patch.expectedUpdatedAt !== undefined && patch.expectedUpdatedAt !== current.updatedAt)
@@ -728,7 +860,8 @@ export class AppRepository {
     const manualContent =
       patch.manualContent === undefined ? current.manualContent : patch.manualContent?.trim() ? patch.manualContent : undefined
     const sourceType = manualContent ? 'manual' : current.sourceType
-    const status = manualContent ? 'manual' : linkChanged ? 'pending' : (patch.status ?? current.status)
+    const replacing = linkChanged && !!patch.rawContent && patch.cacheSourceUrl === link && patch.status === 'valid'
+    const status = manualContent ? 'manual' : linkChanged && !replacing ? 'pending' : (patch.status ?? current.status)
     const changedBody = manualContent !== current.manualContent
     if ((linkChanged || changedBody || patch.manualFormat !== undefined) && hasLogEdits(current)) {
       throw new AppError('LOG_HAS_EDITS', 'DATA', '本场有本地整理记录。请先备份，再到正文整理中恢复原始正文后更换来源。')
@@ -737,7 +870,7 @@ export class AppRepository {
     if (manualContent && (changedBody || patch.manualFormat !== undefined)) {
       rawContent = this.prepareManualRecord(
         { ...current, rawContent: undefined, manualContent, sourceType: 'manual' },
-        patch.manualFormat
+        patch.manualFormat, patch.manualNames
       ).rawContent
     } else if (changedBody) rawContent = undefined
     else if (patch.rawContent) {
@@ -768,17 +901,17 @@ export class AppRepository {
         link ?? null,
         sourceType,
         status,
-        linkChanged || status === 'fetch_failed'
+        (linkChanged && !replacing) || status === 'fetch_failed'
           ? current.status
           : status === 'valid'
             ? null
             : (current.previousStatus ?? null),
-        patch.playDate === undefined ? (current.playDate ?? null) : patch.playDate || null,
+        patch.playDate === undefined ? (patch.dateSource === 'none' ? null : current.playDate ?? null) : patch.playDate || null,
         patch.dateSource ?? current.dateSource,
         patch.fetchedAt === undefined ? (current.fetchedAt ?? null) : (patch.fetchedAt ?? null),
         rawContent ? JSON.stringify(rawContent) : null,
         manualContent ?? null,
-        linkChanged
+        linkChanged && !replacing
           ? (current.cacheSourceUrl ?? null)
           : (patch.cacheSourceUrl ?? current.cacheSourceUrl ?? null),
         status === 'valid'
@@ -793,17 +926,17 @@ export class AppRepository {
   }
 
   /**
-   * 重新导入表格后，链接必须重新检测才能抓取正文：把记录恢复成干净的“待检测”，
-   * 一并清空已抓取的正文、抓取时间、缓存来源、错误信息和上一次状态。
+   * 显式清理可丢弃未编辑的临时结果。重导表格只重置检测状态，保留离线正文和来源。
+   * 已有本地校订的场次在两条路径中都要保留。
    * 手动正文的场次不会被在线内容覆盖，保持 manual 不变。
    */
-  resetRecordProbeState(id: string): SessionRecord {
+  resetRecordProbeState(id: string, preserveBody = false): SessionRecord {
     const current = this.getRecord(id)
     if (current.sourceType === 'manual' || current.manualContent) return current
-    if (hasLogEdits(current)) {
+    if ((preserveBody && current.rawContent?.messages.length) || hasLogEdits(current)) {
       // 重新导入时重置链接状态，保留本地校订，待获取新正文后逐条核对。
       this.connection.prepare(
-        "UPDATE records SET status='pending', previous_status=NULL, fetched_at=NULL, last_error=NULL, updated_at=? WHERE id=?"
+        "UPDATE records SET status='pending', previous_status=NULL, last_error=NULL, updated_at=? WHERE id=?"
       ).run(nextRecordVersion(current.updatedAt), id)
       return this.getRecord(id)
     }
@@ -844,13 +977,18 @@ export class AppRepository {
     moduleId?: string
     moduleIds?: string[]
     name?: string
-  }): CharacterData {
-    const moduleIds = [...new Set(input.moduleIds ?? (input.moduleId ? [input.moduleId] : []))].filter(
-      Boolean
-    )
-    for (const moduleId of moduleIds) this.getModule(moduleId)
-    const character = createEmptyCharacter({ ...input, moduleIds })
-    this.database.transaction(() => {
+  } | { draft: CharacterData }): CharacterData {
+    return this.database.transaction(() => {
+      let character: CharacterData
+      if ('draft' in input) {
+        // A local draft never owns an existing database id, even when saved
+        // as a copy of an older editor. Validate everything before inserting.
+        const blank = createEmptyCharacter({ edition: input.draft.edition })
+        character = this.prepareCharacter(blank, input.draft)
+      } else {
+        character = createEmptyCharacter(input)
+        for (const moduleId of character.moduleIds) this.getModule(moduleId)
+      }
       this.connection
         .prepare(
           'INSERT INTO characters (id,module_id,edition,data_json,created_at,updated_at) VALUES (?,?,?,?,?,?)'
@@ -863,8 +1001,8 @@ export class AppRepository {
           character.createdAt,
           character.updatedAt
         )
+      return this.getCharacter(character.id)
     })
-    return this.getCharacter(character.id)
   }
 
   /**
@@ -900,35 +1038,76 @@ export class AppRepository {
     return this.getCharacter(next.id)
   }
 
-  updateCharacter(id: string, nextData: CharacterData): CharacterData {
-    const current = this.getCharacter(id)
+  updateCharacter(id: string, nextData: CharacterData, expectedUpdatedAt = nextData.updatedAt): CharacterData {
+    // BEGIN IMMEDIATE covers the version check, the card, and the linked PC names.
+    return this.database.transaction(() => {
+      const current = this.getCharacter(id)
+      if (nextData.id !== id || !expectedUpdatedAt || current.updatedAt !== expectedUpdatedAt) {
+        throw new AppError(
+          'CHARACTER_CONFLICT', 'DATA',
+          '角色卡已有更新，未覆盖新版本。草稿已保留，可另存为新卡，或取消后重新打开。'
+        )
+      }
+      const next = this.prepareCharacter(current, nextData)
+      this.writeCharacter(next)
+      this.syncCharacterLinks(next)
+      this.syncCharacterName(id, next.basic.name)
+      return this.getCharacter(id)
+    })
+  }
+
+  private prepareCharacter(current: CharacterData, nextData: CharacterData): CharacterData {
     const next = structuredClone(nextData)
-    next.id = id
+    next.id = current.id
     next.moduleIds = [...new Set(next.moduleIds ?? current.moduleIds ?? [])].filter(Boolean)
-    for (const moduleId of next.moduleIds) this.getModule(moduleId)
+    for (const moduleId of next.moduleIds) {
+      if (!this.connection.prepare('SELECT 1 FROM modules WHERE id=?').get(moduleId)) {
+        throw new AppError('CARD_MODULE_CHANGED','VALIDATION','关联的模组已不存在，请重新选择模组后保存。')
+      }
+    }
     next.moduleId = next.moduleIds[0]
     next.createdAt = current.createdAt
-    next.updatedAt = now()
+    next.updatedAt = nextRecordVersion(current.updatedAt)
     next.basic.name = next.basic.name.trim()
     next.basic.occupation = next.basic.occupation.trim()
     next.editionSnapshots = { ...next.editionSnapshots, [next.edition]: { ...next.attrs } }
     const limits = calculateDerived(next.edition, next.attrs, next.derived.luck7 ?? 50)
-    next.derived.hpCurrent = Math.max(0, Math.min(next.derived.hpCurrent, limits.hp))
-    next.derived.mpCurrent = Math.max(0, Math.min(next.derived.mpCurrent, limits.mp))
-    next.derived.sanCurrent = Math.max(0, Math.min(next.derived.sanCurrent, limits.san))
-    next.derived.db = limits.db
-    if (next.edition === 6) next.derived.luck6 = next.attrs.POW * 5
-    this.database.transaction(() => {
-      this.writeCharacter(next)
-      this.syncCharacterLinks(next)
-      this.syncCharacterName(id, next.basic.name)
-    })
-    return this.getCharacter(id)
+    // 导入时保留的当前值和自定义伤害加值不应因修改归属、姓名或技能而丢失。
+    // 仅在版次、对应属性或当前值变化时重新校验各项。
+    const editionChanged = next.edition !== current.edition
+    const sizeChanged = next.attrs.SIZ !== current.attrs.SIZ
+    const powerChanged = editionChanged || next.attrs.POW !== current.attrs.POW
+    if (
+      editionChanged ||
+      sizeChanged ||
+      next.attrs.CON !== current.attrs.CON ||
+      next.derived.hpCurrent !== current.derived.hpCurrent
+    ) {
+      next.derived.hpCurrent = Math.max(0, Math.min(next.derived.hpCurrent, limits.hp))
+    }
+    if (powerChanged || next.derived.mpCurrent !== current.derived.mpCurrent) {
+      next.derived.mpCurrent = Math.max(0, Math.min(next.derived.mpCurrent, limits.mp))
+    }
+    if (powerChanged || next.derived.sanCurrent !== current.derived.sanCurrent) {
+      next.derived.sanCurrent = Math.max(0, Math.min(next.derived.sanCurrent, limits.san))
+    }
+    if (
+      (editionChanged || sizeChanged || next.attrs.STR !== current.attrs.STR) &&
+      next.derived.db === current.derived.db &&
+      current.derived.db === calculateDerived(current.edition, current.attrs).db
+    ) {
+      next.derived.db = limits.db
+    }
+    if (next.edition === 6 && (powerChanged || next.derived.luck6 !== current.derived.luck6)) {
+      next.derived.luck6 = next.attrs.POW * 5
+    }
+    return next
   }
 
   convertCharacter(id: string, target: 6 | 7): CharacterData {
     const current = this.getCharacter(id)
     const converted = convertCharacterEdition(current, target)
+    converted.updatedAt = nextRecordVersion(current.updatedAt)
     this.writeCharacter(converted)
     return this.getCharacter(id)
   }
@@ -946,7 +1125,7 @@ export class AppRepository {
       ...structuredClone(current),
       moduleId,
       moduleIds: moduleId ? [moduleId] : [],
-      updatedAt: now()
+      updatedAt: nextRecordVersion(current.updatedAt)
     }
     this.database.transaction(() => {
       if (current.moduleId) {
@@ -962,10 +1141,15 @@ export class AppRepository {
     return this.getCharacter(id)
   }
 
-  deleteCharacter(id: string): void {
-    this.getCharacter(id)
+  deleteCharacter(id: string, expectedUpdatedAt: string): void {
     this.database.transaction(() => {
-      const modules = this.snapshot().modules
+      if (this.getCharacter(id).updatedAt !== expectedUpdatedAt) {
+        throw new AppError(
+          'CHARACTER_CONFLICT', 'DATA',
+          '角色卡已有更新，已取消删除。草稿已保留，请重新打开角色卡后再确认。'
+        )
+      }
+      const modules = this.linkedModules()
       for (const module of modules) {
         const pairs = module.pairs.map((pair) =>
           pair.characterId === id ? { pc: pair.pc, pl: pair.pl } : pair
@@ -1162,33 +1346,30 @@ export class AppRepository {
     // 归属是可选的：给了模组就校验它存在（外键虽然会拦，但先查一次能给出更清楚的提示）
     const moduleId = input.moduleId?.trim() || undefined
     if (moduleId) this.getModule(moduleId)
-    // 又往这个分组加资料了 → 取消它的「已移除」标记，否则新资料会无处可去
-    // （分组不显示）。未归属的资料同理要让「未归属模组」分组回来。
-    const groupKey = moduleId ?? UNASSIGNED_GROUP
-    if ((this.getSettings().hiddenResourceGroups ?? []).includes(groupKey)) {
-      this.showResourceGroup(groupKey)
-    }
     const id = randomUUID()
     const timestamp = now()
     // 排序在「同一归属」内独立编号；未归属的那批共用一个序列
-    const order = this.nextResourceOrder(moduleId)
-    this.connection
-      .prepare(
-        'INSERT INTO module_resources (id,module_id,kind,title,path,url,note,sort_order,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)'
-      )
-      .run(
-        id,
-        moduleId ?? null,
-        input.kind,
-        input.title?.trim() ?? '',
-        input.path?.trim() || null,
-        input.url?.trim() || null,
-        input.note?.trim() || null,
-        order,
-        timestamp,
-        timestamp
-      )
-    return this.findResource(id)
+    return this.database.transaction(() => {
+      const order = this.nextResourceOrder(moduleId)
+      this.connection
+        .prepare(
+          'INSERT INTO module_resources (id,module_id,kind,title,path,url,note,sort_order,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)'
+        )
+        .run(
+          id,
+          moduleId ?? null,
+          input.kind,
+          input.title?.trim() ?? '',
+          input.path?.trim() || null,
+          input.url?.trim() || null,
+          input.note?.trim() || null,
+          order,
+          timestamp,
+          timestamp
+        )
+      this.showResourceGroup(moduleId ?? UNASSIGNED_GROUP)
+      return this.findResource(id)
+    })
   }
 
   updateResource(
@@ -1210,7 +1391,10 @@ export class AppRepository {
   }
 
   deleteResource(id: string): void {
-    this.connection.prepare('DELETE FROM module_resources WHERE id = ?').run(id)
+    this.database.transaction(() => {
+      const row = this.connection.prepare('DELETE FROM module_resources WHERE id = ? RETURNING module_id').get(id)
+      if (typeof row?.module_id === 'string') this.retainEmptiedGroup(row.module_id)
+    })
   }
 
   /** 同一归属内调整资料顺序，索引从 0 开始 */
@@ -1240,26 +1424,140 @@ export class AppRepository {
    * 避免和原归属的序号撞在一起。
    */
   setResourceModule(id: string, moduleId: string | undefined): ModuleResource {
-    const current = this.findResource(id)
-    const target = moduleId?.trim() || undefined
-    if (target) this.getModule(target)
-    if (current.moduleId === target) return current
-    // 把资料拖到某个被移除的分组 → 让那个分组重新出现
-    // （拖到「未归属」时 target 是 undefined，对应 UNASSIGNED_GROUP 哨兵）
-    const groupKey = target ?? UNASSIGNED_GROUP
-    if ((this.getSettings().hiddenResourceGroups ?? []).includes(groupKey)) {
-      this.showResourceGroup(groupKey)
+    return this.database.transaction(() => {
+      const current = this.findResource(id)
+      const target = moduleId?.trim() || undefined
+      if (target) this.getModule(target)
+      if (current.moduleId === target) return current
+      const order = this.nextResourceOrder(target)
+      this.connection
+        .prepare('UPDATE module_resources SET module_id = ?, sort_order = ?, updated_at = ? WHERE id = ?')
+        .run(target ?? null, order, now(), id)
+      this.showResourceGroup(target ?? UNASSIGNED_GROUP)
+      this.retainEmptiedGroup(current.moduleId)
+      return this.findResource(id)
+    })
+  }
+
+  /** 仅更新用户选择的实体。保留本机的归档、设置、便签及编号高水位。 */
+  mergeArchive(payload:unknown, selected:string[], expected:string):void {
+    const pack=readTravel(payload)
+    this.database.transaction(()=>{
+      const current=this.snapshot()
+      if(revisions(current)!==expected)throw recordConflict()
+      const snapshot=mergeLibrary(current,pack,selected)
+      const wanted=new Set(selected)
+      for(const row of pack.records) if(wanted.has('records:'+row.id)&&row.link)parseSeaLogUrl(row.link)
+      for (const module of snapshot.modules) {
+        if (!wanted.has('modules:' + module.id)) continue
+        this.connection
+          .prepare(
+            'INSERT INTO modules (id,name,play_status,kps_json,pairs_json,sort_order,collapsed,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,play_status=excluded.play_status,kps_json=excluded.kps_json,pairs_json=excluded.pairs_json,sort_order=excluded.sort_order,collapsed=excluded.collapsed,created_at=excluded.created_at,updated_at=excluded.updated_at'
+          )
+          .run(
+            module.id,
+            module.name,
+            // 旧备份没有这个字段，恢复时统一落到 not_started
+            normalizePlayStatus(module.playStatus),
+            JSON.stringify(cleanKps(module.kps)),
+            JSON.stringify(cleanPairs(module.pairs)),
+            module.order,
+            Number(module.collapsed),
+            module.createdAt,
+            module.updatedAt
+          )
+        const maximum = snapshot.records
+          .filter((record) => record.moduleId === module.id)
+          .reduce((value, record) => Math.max(value, record.sequenceNo), 0)
+        this.connection
+          .prepare('INSERT INTO module_sequences (module_id,maximum) VALUES (?,?) ON CONFLICT(module_id) DO UPDATE SET maximum=max(maximum,excluded.maximum)')
+          .run(module.id, maximum)
+      }
+      for (const record of snapshot.records) {
+        if (!wanted.has('records:' + record.id)) continue
+        this.connection
+          .prepare(
+            `INSERT INTO records (id,module_id,name,sequence_no,link,source_type,status,previous_status,play_date,date_source,fetched_at,raw_json,manual_content,cache_source_url,last_error,sort_order,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET module_id=excluded.module_id,name=excluded.name,sequence_no=excluded.sequence_no,link=excluded.link,source_type=excluded.source_type,status=excluded.status,previous_status=excluded.previous_status,play_date=excluded.play_date,date_source=excluded.date_source,fetched_at=excluded.fetched_at,raw_json=excluded.raw_json,manual_content=excluded.manual_content,cache_source_url=excluded.cache_source_url,last_error=excluded.last_error,sort_order=excluded.sort_order,created_at=excluded.created_at,updated_at=excluded.updated_at`
+          )
+          .run(
+            record.id,
+            record.moduleId,
+            record.name,
+            record.sequenceNo,
+            record.link ?? null,
+            record.sourceType,
+            record.status,
+            record.previousStatus ?? null,
+            record.playDate ?? null,
+            record.dateSource,
+            record.fetchedAt ?? null,
+            record.rawContent ? JSON.stringify(record.rawContent) : null,
+            record.manualContent ?? null,
+            record.cacheSourceUrl ?? null,
+            record.lastError ?? null,
+            record.order,
+            record.createdAt,
+            record.updatedAt
+          )
+      }
+      for (const character of snapshot.characters) {
+        if (!wanted.has('characters:' + character.id)) continue
+        this.connection
+          .prepare(
+            'INSERT INTO characters (id,module_id,edition,data_json,created_at,updated_at) VALUES (?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET module_id=excluded.module_id,edition=excluded.edition,data_json=excluded.data_json,created_at=excluded.created_at,updated_at=excluded.updated_at'
+          )
+          .run(
+            character.id,
+            character.moduleId ?? null,
+            character.edition,
+            JSON.stringify(character),
+            character.createdAt,
+            character.updatedAt
+          )
+      }
+      for (const record of pack.records) {
+        if(!wanted.has('records:'+record.id))continue
+        this.connection.prepare('UPDATE module_sequences SET maximum=max(maximum,?) WHERE module_id=?').run(record.sequenceNo,record.moduleId)
+      }
+    })
+  }
+
+  /** Local undo journal. Never include its paths in a snapshot, ZIP or transfer. */
+  journalRestoreFiles(operation: string, entries: readonly { slot: number; entry: string }[]): void {
+    if (!entries.length) return
+    this.database.transaction(() => {
+      this.connection.exec('CREATE TABLE IF NOT EXISTS pending_restore_files (operation TEXT NOT NULL, slot INTEGER NOT NULL, entry TEXT NOT NULL, PRIMARY KEY(operation,slot))')
+      const insert = this.connection.prepare('INSERT OR REPLACE INTO pending_restore_files(operation,slot,entry) VALUES (?,?,?)')
+      for (const row of entries) insert.run(operation, row.slot, row.entry)
+    })
+  }
+
+  pendingRestoreFiles(): { operation: string; entry: string }[] {
+    if (!this.connection.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pending_restore_files'").get()) return []
+    return this.connection.prepare('SELECT operation,entry FROM pending_restore_files ORDER BY slot DESC').all() as
+      { operation: string; entry: string }[]
+  }
+
+  registeredRestorePaths(): { archives: string[]; notes: string[] } {
+    return {
+      archives: this.connection.prepare('SELECT path FROM archive_entries').all().map(row => String(row.path)),
+      notes: this.listNotes().flatMap(note => note.images.map(image => image.path))
     }
-    const order = this.nextResourceOrder(target)
-    this.connection
-      .prepare('UPDATE module_resources SET module_id = ?, sort_order = ?, updated_at = ? WHERE id = ?')
-      .run(target ?? null, order, now(), id)
-    return this.findResource(id)
+  }
+
+  finishRestoreFiles(operation: string): void {
+    const result = this.connection.prepare('DELETE FROM pending_restore_files WHERE operation=?').run(operation)
+    if (!result.changes) throw new Error('恢复附件登记已变化，请重新校验。')
   }
 
   replaceFromBackup(
     snapshot: AppSnapshot,
-    options: { restoreSettings: boolean; archiveDirectory: string }
+    options: {
+      restoreSettings: boolean
+      archiveDirectory: string
+      cacheDigests?: ReadonlyMap<string, string>
+      restoreOperation?: string
+    }
   ): void {
     if (snapshot.schemaVersion !== 1 && snapshot.schemaVersion !== 2) throw new Error('备份版本不受支持')
     this.database.transaction(() => {
@@ -1315,6 +1613,8 @@ export class AppRepository {
             record.createdAt,
             record.updatedAt
           )
+        const digest = options.cacheDigests?.get(record.id)
+        if (digest) this.queueCache(record, digest)
       }
       for (const character of snapshot.characters) {
         this.connection
@@ -1396,6 +1696,9 @@ export class AppRepository {
           .prepare('UPDATE settings SET data_json=?,updated_at=? WHERE id=1')
           .run(JSON.stringify(nextSettings), now())
       }
+      this.reconcileResourceGroups()
+      // Committed attachments and a live undo record must never coexist.
+      if (options.restoreOperation) this.finishRestoreFiles(options.restoreOperation)
     })
   }
 
@@ -1409,6 +1712,7 @@ export class AppRepository {
         this.connection
           .prepare('UPDATE settings SET data_json=?,updated_at=? WHERE id=1')
           .run(JSON.stringify(defaultSettings(this.fallbackArchiveDirectory)), now())
+      else this.reconcileResourceGroups()
     })
   }
 
@@ -1432,12 +1736,17 @@ export class AppRepository {
     return rowToRecord(row as Record<string, unknown>)
   }
 
+  private liveModuleIds(): Set<string> {
+    return new Set(this.connection.prepare('SELECT id FROM modules').all().map((row) => String(row.id)))
+  }
+
   private getCharacter(id: string): CharacterData {
     const row = this.connection.prepare('SELECT data_json FROM characters WHERE id=?').get(id) as
       | { data_json: string }
       | undefined
-    if (!row) throw new Error('角色卡不存在')
-    return parseJson(row.data_json, {} as CharacterData)
+    if (!row) throw new AppError('CHARACTER_MISSING', 'DATA', '角色卡不存在，可能已被删除。')
+    const card = parseJson(row.data_json, {} as CharacterData)
+    return normalizeCharacter(card, card.moduleId || card.moduleIds?.length ? this.liveModuleIds() : undefined)
   }
 
   private writeCharacter(character: CharacterData): void {
@@ -1459,9 +1768,14 @@ export class AppRepository {
       .run(JSON.stringify(cleanPairs(pairs)), now(), moduleId)
   }
 
+  private linkedModules(): ModuleRecord[] {
+    return this.connection.prepare('SELECT * FROM modules ORDER BY sort_order').all()
+      .map(row => rowToModule(row as Record<string,unknown>))
+  }
+
   private syncCharacterLinks(character: CharacterData): void {
     const selected = new Set(character.moduleIds)
-    for (const module of this.snapshot().modules) {
+    for (const module of this.linkedModules()) {
       if (selected.has(module.id)) continue
       if (!module.pairs.some((pair) => pair.characterId === character.id)) {
         continue
@@ -1474,7 +1788,7 @@ export class AppRepository {
   }
 
   private syncCharacterName(characterId: string, name: string): void {
-    const modules = this.snapshot().modules
+    const modules = this.linkedModules()
     for (const module of modules) {
       if (!module.pairs.some((pair) => pair.characterId === characterId)) continue
       this.writeModulePairs(

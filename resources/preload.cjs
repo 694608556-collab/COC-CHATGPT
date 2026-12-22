@@ -16,8 +16,11 @@ contextBridge.exposeInMainWorld('coc', {
     isMaximized: () => ipcRenderer.invoke('window:is-maximized')
   },
   app: {
+    mergeArchive:(payload,selected,expected)=>invoke('app:merge-archive',{payload,selected,expected}),
+    saveArchive:(json)=>invoke('app:save-archive',{json}),
     ready: () => ipcRenderer.invoke('app:renderer-ready'),
     snapshot: () => invoke('app:snapshot'),
+    workspaceView: (previous) => invoke('app:workspace-view', { previous }),
     version: () => invoke('app:version')
   },
   modules: {
@@ -37,17 +40,20 @@ contextBridge.exposeInMainWorld('coc', {
     move: (id, direction) => invoke('records:move', { id, direction }),
     findDuplicate: (moduleId, link, excludingId) =>
       invoke('records:duplicate', { moduleId, link, excludingId }),
-    probe: (id) => invoke('records:probe', { id }),
+    probe: (id, batchId) => invoke('records:probe', { id, batchId }),
+    cancelProbes: (batchId) => invoke('records:cancelProbes', { batchId }),
+    previewTable: (rows) => invoke('records:preview-table', { rows }),
+    commitTable: (rows,token) => invoke('records:commit-table', { rows,token }),
     resetProbe: (id) => invoke('records:reset-probe', { id }),
     realignSequences: (moduleId) => invoke('records:realign-sequences', { moduleId })
   },
   characters: {
     saveImported: (data) => invoke('characters:save-imported', { data }),
     create: (input) => invoke('characters:create', input),
-    update: (id, data) => invoke('characters:update', { id, data }),
+    update: (id, data, expectedUpdatedAt) => invoke('characters:update', { id, data, expectedUpdatedAt }),
     convert: (id, edition) => invoke('characters:convert', { id, edition }),
     move: (id, moduleId, oldModulePolicy) => invoke('characters:move', { id, moduleId, oldModulePolicy }),
-    delete: (id) => invoke('characters:delete', { id })
+    delete: (id, expectedUpdatedAt) => invoke('characters:delete', { id, expectedUpdatedAt })
   },
   notes: {
     create: (input) => invoke('notes:create', input),
@@ -73,10 +79,11 @@ contextBridge.exposeInMainWorld('coc', {
   },
   settings: { update: (patch) => invoke('settings:update', patch) },
   files: {
-    exportRecord: (id, format) => invoke('files:export-record', { id, format }),
-    batchExport: (ids, format) => invoke('files:batch-export', { ids, format }),
-    exportCombined: (ids, format) => invoke('files:export-combined', { ids, format }),
+    exportRecord: (id, format, filters) => invoke('files:export-record', { id, format, filters }),
+    batchExport: (ids, format, filters) => invoke('files:batch-export', { ids, format, filters }),
+    exportCombined: (ids, format, filters) => invoke('files:export-combined', { ids, format, filters }),
     exportTable: (ids, format) => invoke('files:export-table', { ids, format }),
+    saveImage: (title, bytes, characterId) => invoke('files:save-image', { title, bytes, characterId }),
     exportCharacter: (id, format) => invoke('files:export-character', { id, format }),
     saveCharacterTemplate: (edition) => invoke('files:save-character-template', { edition }),
     chooseCoc7Import: () => invoke('files:choose-coc7-import'),

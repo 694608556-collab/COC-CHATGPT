@@ -139,9 +139,11 @@ describe('0.6.3 square grey delete buttons in the record summary', () => {
     expect(app).toContain('aria-label={`删除模组 ${module.name}`}')
     // 场次删除
     expect(app).toContain('aria-label={`删除场次 ${record.name}`}')
-    // 角色卡删除
-    expect(app).toContain('aria-label={`删除角色卡 ${character.basic.name')
-    // 三处都用同一套 icon-button module-remove + XIcon
+    const cardStart = app.indexOf('className="character-card"')
+    const card = app.slice(cardStart, app.indexOf('</article>', cardStart))
+    expect(card).not.toContain('module-remove')
+    expect(read('src/renderer/src/components/CharacterEditor.tsx')).toContain('删除角色卡')
+    // 模组和场次仍使用相同的删除按钮。
     const matches = app.match(/className="icon-button module-remove"/g) ?? []
     expect(matches.length).toBeGreaterThanOrEqual(3)
   })
@@ -149,7 +151,7 @@ describe('0.6.3 square grey delete buttons in the record summary', () => {
   it('keeps the record summary delete buttons square at the old height', () => {
     const rule = styles.slice(
       styles.indexOf('.row-actions .module-remove,'),
-      styles.indexOf('.character-card-actions .module-remove {') + 200
+      styles.indexOf('.module-actions .module-remove {') + 200
     )
     // 高度沿用 30px，宽度取同值 → 正方形
     expect(rule).toContain('width: 30px')

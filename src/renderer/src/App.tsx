@@ -1,13 +1,18 @@
+import { JournalPanel } from '../../shared/JournalPanel'
+import { actionTitles, clearJournal, recordChange } from '../../shared/journal'
+import { saveReportImage, saveTextImage } from './long-image'
 import { DISPLAY_SIZES, useDisplaySize } from './useDisplaySize'
+import { useModuleSearch } from './module-search'
+import { handleMultilineInput } from './multiline-input'
 import type { Coc7ImportPreview } from '../../shared/coc7-import'
 
 import { SelectField } from '../../shared/SelectField'
 import { MEDIA_LABEL, SYSTEM_HINT, readingPreset } from '../../shared/reading-preset'
 import { CharacterEditor } from './components/CharacterEditor'
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo, startTransition, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { BatchCheckDialog } from './components/BatchCheckDialog'
 import { ConfirmDialog, type ConfirmOptions } from './components/ConfirmDialog'
-import { RecordImportDialog } from './components/RecordImportDialog'
+import { RecordImportDialog, type ImportOutcome } from './components/RecordImportDialog'
 import appIcon from './assets/app-icon.png'
 import { NoteBoard } from './components/NoteBoard'
 import { ResourcesPage } from './components/ResourcesPage'
@@ -21,22 +26,22 @@ import {
   SolidTriangleIcon,
   XIcon
 } from './components/Icons'
-import { mergeImportedParticipants, type TableImportRow } from '../../shared/table-import'
+import { type TableImportRow } from '../../shared/table-import'
 import { sessionNameFor, sessionNumberFromName } from '../../shared/session-number'
-import { applyLogFilters, groupMessages, plainMessages, sourceMessageForEdit } from '../../shared/log-filter'
-import { hasLogEdits, type LogAction, type ManualFormat } from '../../shared/logbook'
+import { groupMessages, sourceMessageForEdit } from '../../shared/log-filter'
+import type { LogAction, ManualFormat } from '../../shared/logbook'
 import { EditOptions, LogbookTools, ManualPreview, ReadingOptions } from '../../shared/LogbookTools'
+import { exportPreset, ExportPreferences, type ExportPatch } from '../../shared/ExportPreferences'
 import {
   countMatches,
-  searchModuleRecords,
   searchOutline,
   searchRecordMessages,
   splitByMatches,
-  type ModuleSearchHit,
   type OutlineSearchHit
 } from '../../shared/record-search'
-import { skillFinal } from '../../shared/coc-rules'
+import { createEmptyCharacter, skillFinal } from '../../shared/coc-rules'
 import type { BackupPreviewApi, MindmapPreviewApi } from '../../shared/api'
+import { applyWorkspaceUpdate, type WorkspaceCache } from '../../shared/workspace-view'
 import {
   DEFAULT_FILTER_PRESET,
   MODULE_PLAY_STATUSES,
@@ -51,7 +56,7 @@ import {
   type SessionRecord
 } from '../../shared/types'
 
-type Page = 'records' | 'characters' | 'resources' | 'notes' | 'settings'
+type Page = 'records' | 'characters' | 'journal' | 'resources' | 'notes' | 'settings'
 
 const pageMeta: Record<Page, { title: string; subtitle: (snapshot: AppSnapshot) => string }> = {
   records: {
@@ -59,6 +64,10 @@ const pageMeta: Record<Page, { title: string; subtitle: (snapshot: AppSnapshot) 
     subtitle: (snapshot) => `模组 ${snapshot.modules.length} · 场次 ${snapshot.records.length}`
   },
   characters: { title: '调查员角色卡', subtitle: (snapshot) => `角色 ${snapshot.characters.length}` },
+  journal: {
+    title: '跑团档案',
+    subtitle: (snapshot) => `模组 ${snapshot.modules.length} · 场次 ${snapshot.records.length} · 调查员 ${snapshot.characters.length}`
+  },
   resources: {
     title: '资料汇总',
     subtitle: (snapshot) => {
@@ -82,6 +91,7 @@ interface ModuleDraft {
 }
 
 interface RecordDraft {
+  fetchAfter?:boolean
   id?: string
   moduleId: string
   name: string
@@ -89,6 +99,7 @@ interface RecordDraft {
   playDate: string
   manualContent: string
   manualFormat?: ManualFormat
+  manualNames?: string[]
   expectedUpdatedAt?: string
   sequenceNo?: number
 }
@@ -116,16 +127,21 @@ function exportFormatLabel(format: ExportFormat): string {
 
 function ExportDialog({
   action,
+  global,
+  modules,
   selectedCount,
   onClose,
   onConfirm
 }: {
   action: ExportAction
+  global: FilterPreset
+  modules: string[]
   selectedCount: number
   onClose(): void
-  onConfirm(format: ExportFormat, scope: 'all' | 'selected'): void
+  onConfirm(format: ExportFormat, scope: 'all' | 'selected', patch: ExportPatch): void
 }): React.JSX.Element {
   const [scope, setScope] = useState<'all' | 'selected'>(selectedCount ? 'selected' : 'all')
+  const [patch, setPatch] = useState<ExportPatch>({})
   const title = { batch: '批量下载', combine: '批量合成', table: '导出表格' }[action]
   const formats: ExportFormat[] =
     action === 'table'
@@ -161,9 +177,13 @@ function ExportDialog({
               ? `分别生成 ${selectedCount} 个场次文件。`
               : 'XLSX 会按模组分工作表；多模组 CSV 会打包为 ZIP。'}
         </p>
+        {action !== 'table' && <>
+          <ExportPreferences global={global} modules={modules} value={patch} change={setPatch} />
+          {action === 'batch' && <small className="muted">原始文件始终保留完整正文，不应用阅读过滤。</small>}
+        </>}
         <div className="format-options">
           {formats.map((format) => (
-            <button className="primary" key={format} onClick={() => onConfirm(format, scope)}>
+            <button className="primary" key={format} onClick={() => onConfirm(format, scope, patch)}>
               导出 {format.toUpperCase()}
             </button>
           ))}
@@ -188,6 +208,7 @@ function BackupChoiceDialog({
   return (
     <Modal title="导出备份" onClose={onClose}>
       <div className="backup-choice">
+        <p>普通备份不含书签、收藏、线索和调查员生涯。请另存跑团档案。修改历史和阅读进度仅保存在本机。</p>
         <button className="backup-option" onClick={() => onSelect(false)}>
           <strong>仅保存应用数据</strong>
           <span>生成 JSON，包含模组、场次、已保存正文及整理记录、角色卡和设置。归档文件另存。</span>
@@ -229,6 +250,7 @@ function RestorePreviewDialog({
         </div>
         <p className="muted">
           恢复前会为当前数据创建安全副本。1.1.0 起生成的备份包含已保存正文和整理记录。
+          普通备份不含书签、收藏、线索和调查员生涯。请另存跑团档案。修改历史和阅读进度仅保存在本机。
         </p>
         {preview.warnings.map((warning) => (
           <p className="warning-text" key={warning}>
@@ -593,8 +615,17 @@ function RecordEditor({
   modules: ModuleRecord[]
   onChange(value: RecordDraft): void
   onCancel(): void
-  onSave(): void
+  onSave(value: RecordDraft): void
 }): React.JSX.Element {
+  // Keep edits local to this dialog. A keystroke must not rerender every
+  // module and session in the workspace. Save uses this exact, live value.
+  const [manualContent, setManualContent] = useState(draft.manualContent)
+  const body = useRef<HTMLTextAreaElement>(null)
+  useLayoutEffect(() => {
+    const field = body.current
+    field?.addEventListener('beforeinput', handleMultilineInput)
+    return () => field?.removeEventListener('beforeinput', handleMultilineInput)
+  }, [])
   return (
     <Modal title={draft.id ? '编辑场次' : '新增场次'} onClose={onCancel}>
       <div className="form-grid">
@@ -633,14 +664,17 @@ function RecordEditor({
         <label>
           手动记录正文
           <textarea
+            ref={body}
             rows={8}
-            value={draft.manualContent}
-            onChange={(event) => onChange({ ...draft, manualContent: event.target.value })}
+            value={manualContent}
+            onChange={(event) => setManualContent(event.target.value)}
             placeholder="没有链接时可直接粘贴正文；手动内容不会被在线内容覆盖。"
           />
         </label>
-        {draft.manualContent.trim() && (
-          <ManualPreview text={draft.manualContent} format={draft.manualFormat ?? 'auto'}
+        {!draft.id&&draft.link.trim()&&!manualContent.trim()&&<label className="checkbox-label"><input type="checkbox" checked={!!draft.fetchAfter} onChange={e=>onChange({...draft,fetchAfter:e.target.checked})}/>保存时联网获取完整正文</label>}
+        {manualContent.trim() && (
+          <ManualPreview text={manualContent} format={draft.manualFormat ?? 'auto'}
+            names={draft.manualNames} onNames={manualNames=>onChange({...draft,manualNames})}
             onFormat={(manualFormat) => onChange({ ...draft, manualFormat })} />
         )}
       </div>
@@ -648,7 +682,7 @@ function RecordEditor({
         <button className="secondary" onClick={onCancel}>
           取消
         </button>
-        <button className="primary" onClick={onSave}>
+        <button className="primary" onClick={() => onSave({ ...draft, manualContent })}>
           保存场次
         </button>
       </footer>
@@ -775,6 +809,7 @@ const filterLabels: Array<[keyof FilterPreset, string]> = [
   ['hideYearMonthDay', '年月日不展示'],
   ['hideEmpty', '隐藏空白消息'],
   ['hideSystem', '隐藏系统消息'],
+  ['simplifyRolls', '简化判定描述'],
   ['mergeConsecutive', '合并连续发言']
 ]
 
@@ -805,7 +840,7 @@ function FilterEditor({
       </div>
       <small className="lb-reading-hint">{SYSTEM_HINT}</small>
       <footer className="modal-actions">
-        <button className="secondary" onClick={() => setDraft({ ...DEFAULT_FILTER_PRESET, hideEmpty: true, hideStickers: false, hideSystem: false, mergeConsecutive: false })}>
+        <button className="secondary" onClick={() => setDraft({ ...DEFAULT_FILTER_PRESET, hideEmpty: true, hideStickers: false, hideSystem: false, simplifyRolls: false, mergeConsecutive: false })}>
           恢复默认
         </button>
         <button className="secondary" onClick={onClose}>
@@ -819,9 +854,133 @@ function FilterEditor({
   )
 }
 
+import { useReader, usePagePosition, ReaderToolbar, ReaderSheet } from '../../shared/ReaderCompanion'
+import { useImageNotice } from './components/useImageNotice'
+import { fileSaved, filesSaved, Notice, type Feedback } from './components/FileNotice'
+
+// Mount the first screen immediately. React can yield between batches without
+// changing the full message list, message IDs, keyboard controls or scroll anchors.
+const messageBatchSize = 96
+type DesktopMessages = ReturnType<typeof useReader>['messages']
+// Yield between groups when a common word matches thousands of messages.
+const hitBatchSize = 64
+const SearchHitBatch = memo(function SearchHitBatch({
+  results, start, activeMessage, setActiveMessage
+}: {
+  results: ReturnType<typeof searchRecordMessages>
+  start: number
+  activeMessage?: number
+  setActiveMessage: (index: number) => void
+}) {
+  const hits = results.slice(start, start + hitBatchSize)
+  return (
+    <ul style={{ containIntrinsicBlockSize: 'auto ' + hits.length * 4.6 + 'em' }}>
+      {hits.map((hit, offset) => (
+        <li key={hit.messageIndex} aria-posinset={start + offset + 1} aria-setsize={results.length}>
+          <button
+            className={
+              hit.messageIndex === activeMessage ? 'detail-search-hit active' : 'detail-search-hit'
+            }
+            onClick={() => setActiveMessage(hit.messageIndex)}
+          >
+            <span className="detail-search-hit-head">{hit.header || '（无标题）'}</span>
+            <span className="detail-search-hit-excerpt">
+              {hit.excerptLength > 0 ? (
+                <>
+                  {hit.excerpt.slice(0, hit.excerptStart)}
+                  <mark>
+                    {hit.excerpt.slice(hit.excerptStart, hit.excerptStart + hit.excerptLength)}
+                  </mark>
+                  {hit.excerpt.slice(hit.excerptStart + hit.excerptLength)}
+                </>
+              ) : (
+                hit.excerpt
+              )}
+            </span>
+          </button>
+        </li>
+      ))}
+    </ul>
+  )
+})
+
+const MessageBatch = memo(function MessageBatch({
+  messages, start, merged, query: keyword, activeMessage, attributes, beginEdit, dense
+}: {
+  dense: boolean
+  messages: DesktopMessages
+  start: number
+  merged: ReadonlySet<DesktopMessages[number]>
+  query: string
+  activeMessage?: number
+  attributes: ReturnType<typeof useReader>['attributes']
+  beginEdit(id: string): void
+}) {
+  // Keep every article available to bookmarks, keyboard navigation and native find.
+  // Dense queries only need highlight markup near the viewport or the jump target.
+  const element = useRef<HTMLDivElement>(null)
+  const [near, setNear] = useState(start === 0 || typeof IntersectionObserver === 'undefined')
+  useEffect(() => {
+    if (!element.current || typeof IntersectionObserver === 'undefined') return
+    const observer = new IntersectionObserver(entries => {
+      const entry = entries[entries.length - 1]
+      if (entry) setNear(entry.isIntersecting)
+    }, { root: element.current.parentElement, rootMargin: '850px 0px' })
+    observer.observe(element.current)
+    return () => observer.disconnect()
+  }, [])
+  const query = !dense || near || activeMessage !== undefined ? keyword : ''
+  return useMemo(() => {
+    // 把一段文本渲染成带高亮的片段
+    const highlight = (text: string): React.ReactNode =>
+      !query || !countMatches(text, query) ? text : splitByMatches(text, query).map((segment, segmentIndex) =>
+        segment.match ? (
+          <mark key={segmentIndex}>{segment.text}</mark>
+        ) : (
+          <span key={segmentIndex}>{segment.text}</span>
+        )
+      )
+
+    const batch = messages.slice(start, start + messageBatchSize)
+    const last = messages[start + batch.length]
+    const estimate = Math.max(1, batch.reduce((lines, item) =>
+      lines + (merged.has(item) ? 0 : 1) + Math.max(1, Math.ceil(item.text.length / 42)), 0))
+    return <div className="log-batch" ref={element} data-target={activeMessage !== undefined || undefined} style={{ containIntrinsicBlockSize: 'auto ' + estimate * 1.95 + 'em' }}>
+      {batch.map((message, localIndex) => {
+      const messageIndex = start + localIndex
+      return (
+        <article
+          key={message.id}
+          {...attributes(message.id)}
+          data-message-index={messageIndex}
+          data-message-id={message.id}
+          data-continued={merged.has(message) || undefined}
+          data-continues={localIndex === batch.length - 1 && last && merged.has(last) || undefined}
+          tabIndex={0}
+          aria-label="双击编辑正文"
+          onDoubleClick={() => beginEdit(message.id)}
+          onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); beginEdit(message.id) } }}
+          className={messageIndex === activeMessage ? 'message-active' : undefined}
+        >
+          {(!merged.has(message) || (query && countMatches(message.header, query) > 0)) &&
+            <strong>{highlight(message.header)}</strong>}
+          <p>{highlight(message.text)}</p>
+          {message.images.map((image) => (
+            <span className="image-reference" key={image.url}>
+              [图片] {image.url}
+            </span>
+          ))}
+        </article>
+      )
+    })}
+    </div>
+  }, [messages, start, merged, query, activeMessage, attributes, beginEdit])
+})
+
 function RecordDetail({
   record,
-  preset,
+  preset: globalFilter,
+  focusMessageId,
   initialQuery = '',
   initialMessageIndex,
   toolsOpen,
@@ -835,6 +994,7 @@ function RecordDetail({
   initialQuery?: string
   /** 从模组搜索点进来时，首次命中所在的消息序号 */
   initialMessageIndex?: number
+  focusMessageId?: string
   toolsOpen: boolean
   onOrganize(): void
   onSave(action: LogAction, expectedUpdatedAt: string): Promise<void>
@@ -851,7 +1011,7 @@ function RecordDetail({
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState('')
   /** @param id 稳定消息ID。@returns 无返回值，创建完整未过滤草稿。 */
-  function beginEdit(id: string): void {
+  const beginEdit = useCallback((id: string): void => {
     if (saving) return
     const original = sourceMessageForEdit(record, id)
     if (!original) return
@@ -861,7 +1021,7 @@ function RecordDetail({
       version: record.updatedAt, scope: 'one'
     })
     setSaveError('')
-  }
+  }, [record, saving])
   /** @returns 提交结束后resolve，失败保留草稿和错误提示。 */
   async function saveMessage(remove = false): Promise<void> {
     if (!draft || saving) return
@@ -878,12 +1038,29 @@ function RecordDetail({
       setSaveError(error instanceof Error ? error.message : '保存失败，请重试。')
     } finally { setSaving(false) }
   }
-  const [query, setQuery] = useState(initialQuery)
+  const [searchValue, setQuery] = useState(initialQuery)
+  const query = useDeferredValue(searchValue)
+  const searchPending = query !== searchValue
   // 点击某条结果后，把对应那条消息滚到可视区；从模组搜索进来时直接用带过来的那条
   const [activeMessage, setActiveMessage] = useState<number | undefined>(initialMessageIndex)
-  const previewRef = useRef<HTMLDivElement>(null)
-  const messages = useMemo(() => record.rawContent ? applyLogFilters(record.rawContent, preset) :
-    plainMessages(record.manualContent ?? '', preset), [record, preset])
+  const reader = useReader(record, globalFilter, initialQuery, focusMessageId)
+  const { wrap: previewRef, messages, filters: preset } = reader
+  const [showAll, setShowAll] = useState(messages.length <= messageBatchSize || !!initialQuery || !!focusMessageId)
+  const visibleCount = showAll || query || reader.location || activeMessage !== undefined
+    ? messages.length
+    : Math.min(messageBatchSize, messages.length)
+  useEffect(() => {
+    if (showAll) return
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => startTransition(() => setShowAll(true)))
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [showAll])
+  usePagePosition(reader, false, visibleCount, !!query, (index, highlight) => {
+    const target = previewRef.current?.querySelector<HTMLElement>('[data-message-index="' + index + '"]')
+    target?.scrollIntoView({ block: highlight ? 'center' : 'start', behavior: 'auto' })
+    if (highlight) setActiveMessage(index)
+  })
   // 保存独立的索引和编辑目标，合并仅改变视觉分组。
   const merged = useMemo(
     () => new Set(groupMessages(messages, preset).flatMap((group) => group.slice(1))),
@@ -913,16 +1090,17 @@ function RecordDetail({
       nodes[Math.min(nodes.length - 1, anchor.index)]
     if (target) container.scrollTop += target.getBoundingClientRect().top - container.getBoundingClientRect().top - anchor.offset
   }, [toolsOpen])
-  const matches = countMatches(
-    messages.map((message) => `${message.header}\n${message.text}`).join('\n\n'),
-    query
-  )
-  // 结果列表与模组搜索保持一致：关键词高亮 + 前后一小段原文摘要
-  const results = searchRecordMessages(
-    messages.map((message) => ({ header: message.header, text: message.text })),
-    query
-  )
+  const { matches, results } = useMemo(() => {
+    if (!query) return { matches: 0, results: [] }
+    return {
+      matches: countMatches(messages.map((message) => `${message.header}\n${message.text}`).join('\n\n'), query),
+      results: searchRecordMessages(messages, query)
+    }
+  }, [messages, query])
 
+  const matchedBatches = useMemo(() => new Set(
+    results.map((hit) => Math.floor(hit.messageIndex / messageBatchSize))
+  ), [results])
   // 用户改动关键词后，之前定位的那条就不再适用，重新开始
   const firstRun = useRef(true)
   useEffect(() => {
@@ -938,18 +1116,18 @@ function RecordDetail({
     const container = previewRef.current
     if (!container) return
     const target = container.querySelector(`[data-message-index="${activeMessage}"]`)
-    if (target instanceof HTMLElement) target.scrollIntoView({ block: 'center', behavior: 'smooth' })
+    if (!(target instanceof HTMLElement)) return
+    // Smooth scrolling through unmeasured batches can stop at an obsolete estimate.
+    // Jump straight to the fully laid-out batch, then correct a boundary if needed.
+    const center = () => target.scrollIntoView({ block: 'center', behavior: 'instant' })
+    center()
+    const frame = requestAnimationFrame(() => {
+      const view = container.getBoundingClientRect()
+      const line = target.getBoundingClientRect()
+      if (line.bottom <= view.top || line.top >= view.bottom) center()
+    })
+    return () => cancelAnimationFrame(frame)
   }, [activeMessage])
-
-  // 把一段文本渲染成带高亮的片段
-  const highlight = (text: string): React.ReactNode =>
-    splitByMatches(text, query).map((segment, segmentIndex) =>
-      segment.match ? (
-        <mark key={segmentIndex}>{segment.text}</mark>
-      ) : (
-        <span key={segmentIndex}>{segment.text}</span>
-      )
-    )
 
   return (
     <>
@@ -964,75 +1142,50 @@ function RecordDetail({
         {record.fetchedAt && <span>最近抓取：{new Date(record.fetchedAt).toLocaleString()}</span>}
         <button className="text-button organize-button" onClick={openTools}>正文整理</button>
       </div>
+      <ReaderToolbar reader={reader} onScope={() => setActiveMessage(undefined)} />
       <div className="detail-search">
         <input
-          value={query}
+          value={searchValue}
           onChange={(event) => setQuery(event.target.value)}
           placeholder="在当前场次正文内搜索"
         />
-        <span>{query ? `${matches} 处` : ''}</span>
+        <span aria-live="polite">{searchPending ? '搜索中…' : query ? `${matches} 处` : ''}</span>
       </div>
       {query && results.length > 0 && (
-        <div className="detail-search-results">
+        <div className="detail-search-results" aria-busy={searchPending} inert={searchPending}>
           <div className="detail-search-results-head">
             找到 {results.length} 条相关记录
             <button className="text-button" onClick={() => setQuery('')}>
               清除
             </button>
           </div>
-          <ul>
-            {results.map((hit) => (
-              <li key={hit.messageIndex}>
-                <button
-                  className={
-                    hit.messageIndex === activeMessage ? 'detail-search-hit active' : 'detail-search-hit'
-                  }
-                  onClick={() => setActiveMessage(hit.messageIndex)}
-                >
-                  <span className="detail-search-hit-head">{hit.header || '（无标题）'}</span>
-                  <span className="detail-search-hit-excerpt">
-                    {hit.excerptLength > 0 ? (
-                      <>
-                        {hit.excerpt.slice(0, hit.excerptStart)}
-                        <mark>
-                          {hit.excerpt.slice(hit.excerptStart, hit.excerptStart + hit.excerptLength)}
-                        </mark>
-                        {hit.excerpt.slice(hit.excerptStart + hit.excerptLength)}
-                      </>
-                    ) : (
-                      hit.excerpt
-                    )}
-                  </span>
-                </button>
-              </li>
-            ))}
-          </ul>
+          {Array.from({ length: Math.ceil(results.length / hitBatchSize) }, (_, batch) => {
+            const start = batch * hitBatchSize
+            const selected = activeMessage !== undefined &&
+              activeMessage >= results[start]!.messageIndex &&
+              activeMessage <= results[Math.min(start + hitBatchSize, results.length) - 1]!.messageIndex
+            return <SearchHitBatch key={start} start={start} results={results}
+              activeMessage={selected ? activeMessage : undefined} setActiveMessage={setActiveMessage} />
+          })}
         </div>
       )}
-      <div className="log-preview" ref={previewRef}>
+      <div className="log-preview" aria-busy={visibleCount < messages.length} {...reader.content}>
         {messages.length ? (
-          messages.map((message, messageIndex) => (
-            <article
-              key={message.id}
-              data-message-index={messageIndex}
-              data-message-id={message.id}
-              data-continued={merged.has(message) || undefined}
-              tabIndex={0}
-              aria-label="双击编辑正文"
-              onDoubleClick={() => beginEdit(message.id)}
-              onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); beginEdit(message.id) } }}
-              className={messageIndex === activeMessage ? 'message-active' : undefined}
-            >
-              {(!merged.has(message) || (query && countMatches(message.header, query) > 0)) &&
-                <strong>{highlight(message.header)}</strong>}
-              <p>{highlight(message.text)}</p>
-              {message.images.map((image) => (
-                <span className="image-reference" key={image.url}>
-                  [图片] {image.url}
-                </span>
-              ))}
-            </article>
-          ))
+          Array.from({ length: Math.ceil(visibleCount / messageBatchSize) }, (_, batch) => {
+            const start = batch * messageBatchSize
+            const active = activeMessage !== undefined && activeMessage >= start && activeMessage < start + messageBatchSize
+            return <MessageBatch
+              key={start}
+              start={start}
+              messages={messages}
+              query={matchedBatches.has(batch) ? query : ''}
+              dense={matchedBatches.size > 3}
+              activeMessage={active ? activeMessage : undefined}
+              merged={merged}
+              attributes={reader.attributes}
+              beginEdit={beginEdit}
+            />
+          })
         ) : (
           <div className="module-empty">
             {record.rawContent || record.manualContent
@@ -1042,6 +1195,7 @@ function RecordDetail({
         )}
       </div>
     </Modal>
+    <ReaderSheet reader={reader} saveImage={saveTextImage} onEdit={beginEdit} />
     {draft && <Modal title="编辑正文" onClose={() => { if (!saving) setDraft(undefined) }}>
       <div className="message-editor-fields">
         <label>团内称呼<input value={draft.speaker} disabled={saving}
@@ -1088,7 +1242,8 @@ export default function App(): React.JSX.Element {
   const [loading, setLoading] = useState(true)
   const [windowMaximized, setWindowMaximized] = useState(false)
   const [confirmOptions, setConfirmOptions] = useState<ConfirmOptions>()
-  const [message, setMessage] = useState<string>()
+  const [message, setMessage] = useState<Feedback>()
+  const [cacheWarning, setCacheWarning] = useState(0)
   const [messageClosing, setMessageClosing] = useState(false)
   const [moduleDraft, setModuleDraft] = useState<ModuleDraft>()
   const [moduleSearch, setModuleSearch] = useState<Record<string, string>>({})
@@ -1110,14 +1265,30 @@ export default function App(): React.JSX.Element {
   const [tools, setTools] = useState<{ moduleId: string; recordId?: string }>()
   const [tableImportOpen, setTableImportOpen] = useState(false)
   const [batchCheckOpen, setBatchCheckOpen] = useState(false)
+  const [journalCard, setJournalCard] = useState<string>()
+  const [journalTransfer, setJournalTransfer] = useState(false)
+  const [journalBusy, setJournalBusy] = useState(false)
+  const { imageNotice, saveWithNotice } = useImageNotice()
+  const journalReturn = useRef<Exclude<Page, 'journal'>>('records')
+  function openJournal(cardId?: string, transfer = false) {
+    if (page === 'journal') return
+    journalReturn.current = page
+    setJournalCard(cardId)
+    setJournalTransfer(transfer)
+    setPage('journal')
+  }
+  const [journalFocus,setJournalFocus]=useState<string>()
   const [detailRecordId, setDetailRecordId] = useState<string>()
   // 从模组搜索点进场次时带过去的搜索词与首次命中位置，详情页会直接高亮并标出那条
   const [detailQuery, setDetailQuery] = useState('')
   const [detailMessageIndex, setDetailMessageIndex] = useState<number>()
   const [exportAction, setExportAction] = useState<ExportAction>()
+  const [singleExport, setSingleExport] = useState<{ id:string; moduleId:string; format:RecordExportFormat; patch:ExportPatch }>()
   const [coc7Draft, setCoc7Draft] = useState<Coc7ImportPreview>()
   const [importingCharacter, setImportingCharacter] = useState(false)
-  const [characterId, setCharacterId] = useState<string>()
+  // The editor keeps its own opening version even if another operation refreshes the list.
+  const [editingCard, setEditingCard] = useState<{ base: CharacterData; isNew: boolean; error?: string }>()
+  const [deletingCard, setDeletingCard] = useState(false)
   const [backupChoiceOpen, setBackupChoiceOpen] = useState(false)
   const [restorePreview, setRestorePreview] = useState<BackupPreviewApi>()
   const [clearDataOpen, setClearDataOpen] = useState(false)
@@ -1125,37 +1296,55 @@ export default function App(): React.JSX.Element {
   const [archiveStatus, setArchiveStatus] = useState<{ ok: boolean; reason?: string }>()
   const collapseWrites = useRef<Record<string, Promise<void>>>({})
 
+  const workspace = useRef<WorkspaceCache | undefined>(undefined)
+  const requestNumber = useRef(0)
+  const themeRequest = useRef(0)
+  const savedTheme = useRef(snapshot.settings.theme)
+  const pendingTheme = useRef<'light' | 'dark' | undefined>(undefined)
   const refresh = async (): Promise<void> => {
-    const value = await window.coc.app.snapshot()
-    setSnapshot(value)
-    setAppVersion(await window.coc.app.version())
-    document.documentElement.dataset.theme = value.settings.theme
+    const request = ++requestNumber.current
+    const previous = workspace.current
+    const update = await window.coc.app.workspaceView(previous?.cursor)
+    if (request !== requestNumber.current) return
+    const next = applyWorkspaceUpdate(update, previous)
+    if (!previous && update.pendingCacheFailures) setCacheWarning(update.pendingCacheFailures)
+    workspace.current = next.cache
+    const value = next.snapshot
+    const theme = pendingTheme.current ?? value.settings.theme
+    if (!pendingTheme.current) savedTheme.current = theme
+    setSnapshot({ ...value, settings: { ...value.settings, theme } })
+    document.documentElement.dataset.theme = theme
     setLoading(false)
+    if (!appVersion) setAppVersion(await window.coc.app.version())
   }
 
-  // 首屏数据提交后通知主进程显示窗口，再读取缓存统计和归档状态。
   useEffect(() => {
-    if (loading) return
+    if (!loading) void window.coc.app.ready()
+  }, [loading])
+
+  // 文件系统统计只在显示设置时使用。折叠模组、调字号和编辑草稿不扫描磁盘。
+  useEffect(() => {
+    if (loading || page !== 'settings') return
     let active = true
-    void window.coc.app.ready().then(async () => {
-      const [cache, archive] = await Promise.allSettled([window.coc.backup.cacheStats(), window.coc.files.archiveStatus()])
+    void Promise.allSettled([window.coc.backup.cacheStats(), window.coc.files.archiveStatus()]).then(([cache, archive]) => {
       if (!active) return
       if (cache.status === 'fulfilled') setCacheInfo(cache.value)
       setArchiveStatus(archive.status === 'fulfilled' ? archive.value : undefined)
     })
     return () => { active = false }
-  }, [loading, snapshot])
+  }, [loading, page, snapshot.records, snapshot.settings.archiveDirectory])
 
-  // 全模组正文搜索：按模组当前输入的关键词，在该模组所有场次正文里查找
-  const moduleSearchHits = (module: ModuleRecord): ModuleSearchHit[] => {
-    const query = moduleSearch[module.id]?.trim()
-    if (!query) return []
-    return searchModuleRecords(
-      snapshot.records.filter((record) => record.moduleId === module.id),
-      query,
-      snapshot.settings.filterPreset
-    )
-  }
+  // 一次输入只搜一次，输入框之外的弹窗、提示和勾选不会触发重复全文扫描。
+  const recordsByModule = useMemo(() => {
+    const groups = new Map<string, SessionRecord[]>()
+    for (const record of snapshot.records) {
+      const group = groups.get(record.moduleId)
+      if (group) group.push(record)
+      else groups.set(record.moduleId, [record])
+    }
+    return groups
+  }, [snapshot.records])
+  const search = useModuleSearch(recordsByModule, moduleSearch, snapshot.settings.filterPreset, setMessage)
 
   // 导图大纲的命中。大纲要先读导图才能拿到，而搜索是同步渲染的，
   // 所以用 outlineCache 预先装好（见下面的 useEffect）。
@@ -1298,11 +1487,11 @@ export default function App(): React.JSX.Element {
     }
   }
 
-  const exportRecord = async (recordId: string, format: RecordExportFormat): Promise<void> => {
+  const exportRecord = async (recordId: string, format: RecordExportFormat, filters?: FilterPreset): Promise<void> => {
     try {
-      const entry = await window.coc.files.exportRecord(recordId, format)
+      const entry = await window.coc.files.exportRecord(recordId, format, filters)
       await refreshAfterFileOperation()
-      setMessage(`已保存：${entry.path}`)
+      setMessage(fileSaved(exportFormatLabel(format) + ' 已保存至归档目录', entry.path))
     } catch (error) {
       setMessage(error instanceof Error ? error.message : '导出未完成')
     }
@@ -1327,10 +1516,12 @@ export default function App(): React.JSX.Element {
     }
   }
 
-  const executeExport = async (format: ExportFormat, scope: 'all' | 'selected'): Promise<void> => {
+  const executeExport = async (format: ExportFormat, scope: 'all' | 'selected', patch: ExportPatch): Promise<void> => {
     if (!exportAction) return
     const ids = [...selected]
     const action = exportAction
+    const saved: { moduleId: string; path: string }[] = []
+    const scopeFolder = action === 'combine' ? 'combined' : 'archive'
     setExportAction(undefined)
     try {
       if (action === 'table') {
@@ -1338,22 +1529,23 @@ export default function App(): React.JSX.Element {
           scope === 'selected' ? ids : undefined,
           format as TableExportFormat
         )
-        setMessage(`表格已保存：${entry.path}`)
-        try {
-          await window.coc.files.showItem(entry.path)
-        } catch {
-          // 资源管理器打开失败不影响导出结果
-        }
+        setMessage(fileSaved('表格已保存至归档目录', entry.path))
       } else if (action === 'batch') {
-        const job = await window.coc.files.batchExport(ids, format as RecordExportFormat)
-        const succeeded = job.results.filter((item) => item.state === 'success').length
-        const failed = job.results.filter((item) => item.state === 'failed').length
-        setMessage(`批量下载完成：成功 ${succeeded}，失败 ${failed}。`)
-        try {
-          await window.coc.files.openDirectory('archive')
-        } catch {
-          // 资源管理器打开失败不影响导出结果
+        const groups = new Map<string, string[]>()
+        for (const r of snapshot.records) {
+          if (!selected.has(r.id)) continue
+          const list = groups.get(r.moduleId) ?? []
+          list.push(r.id)
+          groups.set(r.moduleId, list)
         }
+        for (const [moduleId, items] of groups) {
+          const filters = exportPreset(snapshot.settings.filterPreset, moduleId, patch)
+          const job = await window.coc.files.batchExport(items, format as RecordExportFormat, filters)
+          for (const item of job.results) {
+            if (item.state === 'success' && item.value?.path) saved.push({ moduleId, path: item.value.path })
+          }
+        }
+        setMessage(filesSaved(`批量下载完成：成功 ${saved.length}，失败 ${ids.length - saved.length}。`, saved, scopeFolder))
       } else {
         const grouped = new Map<string, string[]>()
         for (const recordId of ids) {
@@ -1363,26 +1555,26 @@ export default function App(): React.JSX.Element {
           group.push(recordId)
           grouped.set(record.moduleId, group)
         }
-        const combinedResults = []
-        for (const group of grouped.values()) {
-          combinedResults.push(await window.coc.files.exportCombined(group, format as CombinedExportFormat))
+        let included = 0
+        let failed = 0
+        for (const [moduleId, group] of grouped) {
+          const filters = exportPreset(snapshot.settings.filterPreset, moduleId, patch)
+          const result = await window.coc.files.exportCombined(group, format as CombinedExportFormat, filters)
+          saved.push({ moduleId, path: result.entry.path })
+          included += result.included.length
+          failed += result.failed.length
         }
-        const included = combinedResults.reduce((sum, item) => sum + item.included.length, 0)
-        const failed = combinedResults.reduce((sum, item) => sum + item.failed.length, 0)
-        setMessage(`合集已保存 ${combinedResults.length} 份；包含 ${included} 场，跳过 ${failed} 场。`)
-        try {
-          if (combinedResults.length === 1) {
-            await window.coc.files.showItem(combinedResults[0]!.entry.path)
-          } else {
-            await window.coc.files.openDirectory('archive')
-          }
-        } catch {
-          // 资源管理器打开失败不影响导出结果
-        }
+        setMessage(filesSaved(
+          `合集已保存 ${saved.length} 份；包含 ${included} 场，跳过 ${failed} 场。`, saved, scopeFolder
+        ))
       }
       await refreshAfterFileOperation()
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : '导出未完成')
+      const reason = error instanceof Error ? error.message : '导出未完成'
+      if (saved.length) {
+        await refreshAfterFileOperation()
+        setMessage(filesSaved(`导出未全部完成，已保存 ${saved.length} 份。${reason}`, saved, scopeFolder))
+      } else setMessage(reason)
     }
   }
 
@@ -1411,9 +1603,30 @@ export default function App(): React.JSX.Element {
     setModuleDraft(undefined)
   }
 
+  const saveTheme = async (theme: 'light' | 'dark'): Promise<void> => {
+    const ticket = ++themeRequest.current
+    function display(next: 'light' | 'dark'): void {
+      document.documentElement.dataset.theme = next
+      setSnapshot((current) => ({ ...current, settings: { ...current.settings, theme: next } }))
+    }
+    pendingTheme.current = theme
+    display(theme)
+    try {
+      const saved = await window.coc.settings.update({ theme })
+      savedTheme.current = saved.theme
+    } catch (error) {
+      if (ticket === themeRequest.current) {
+        display(savedTheme.current)
+        setMessage(error instanceof Error ? error.message : '主题保存失败')
+      }
+    } finally {
+      if (ticket === themeRequest.current) pendingTheme.current = undefined
+    }
+  }
+
   const saveReading = async (filterPreset: Partial<FilterPreset>): Promise<void> => {
     const settings = await window.coc.settings.update({ filterPreset })
-    setSnapshot((current) => ({ ...current, settings }))
+    setSnapshot((current) => ({ ...current, settings: { ...current.settings, filterPreset: settings.filterPreset } }))
   }
 
   const organize = async (
@@ -1425,16 +1638,16 @@ export default function App(): React.JSX.Element {
     const versions = snapshot.records.filter((item) => item.moduleId === moduleId)
       .map(({ id, updatedAt }) => ({ id, updatedAt: id === recordId && draftVersion ? draftVersion : updatedAt }))
     const changed = await window.coc.records.organize(moduleId, recordId, action, versions)
+    const logged=await recordChange(actionTitles[action.kind],snapshot.records,changed).then(()=>true,()=>false)
     const byId = new Map(changed.map((item) => [item.id, item]))
     setSnapshot((current) => ({
       ...current,
       records: current.records.map((item) => byId.get(item.id) ?? item)
     }))
-    setMessage(action.kind === 'syncManualRoles' ? '手动场次的团员身份已同步。' : action.kind === 'delete' ? '消息已删除，可在正文整理中恢复。' : '正文修改已保存。')
+    setMessage(!logged?'正文已保存，但无法记录撤销历史，请检查空间。':action.kind === 'syncManualRoles' ? '手动场次的团员身份已同步。' : action.kind === 'delete' ? '消息已删除，可在正文整理中恢复。' : '正文修改已保存。')
   }
 
-  const saveRecord = async (): Promise<void> => {
-    if (!recordDraft) return
+  const saveRecord = async (recordDraft: RecordDraft, allowSourceChange=false): Promise<void> => {
     if (recordDraft.link) {
       try {
         new URL(recordDraft.link)
@@ -1447,31 +1660,61 @@ export default function App(): React.JSX.Element {
         recordDraft.link,
         recordDraft.id
       )
-      if (duplicate && !window.confirm(`这个链接已用于“${duplicate.name}”。仍然保存吗？`)) return
+      if (duplicate && !allowSourceChange && !window.confirm(`这个链接已用于“${duplicate.name}”。仍然保存吗？`)) return
+    }
+    const original = recordDraft.id && snapshot.records.find(r=>r.id===recordDraft.id)
+    if (!allowSourceChange && original && original.sourceType==='online' && original.link && recordDraft.link &&
+      recordDraft.link!==original.link && !recordDraft.manualContent &&
+      (original.rawContent?.messages.length || original.fetchedAt)) {
+      setConfirmOptions({
+        title: '更换日志来源',
+        text: '会先获取并校验新日志，成功后才替换「' + original.name + '」的链接和正文。若需要两份记录，请取消并新建场次。',
+        danger: true, confirmLabel: '确认更换',
+        onConfirm: () => saveRecord(recordDraft, true)
+      })
+      return
     }
     const input = {
       name: recordDraft.name || undefined,
       link: recordDraft.link || undefined,
       manualContent: recordDraft.manualContent || undefined,
       manualFormat: recordDraft.manualContent ? recordDraft.manualFormat : undefined,
-      playDate: recordDraft.playDate || undefined
+      manualNames: recordDraft.manualFormat === 'organized' ? recordDraft.manualNames : undefined,
+      playDate: recordDraft.id ? recordDraft.playDate : recordDraft.playDate || undefined
     }
     await run(async () => {
       if (recordDraft.id) {
-        await window.coc.records.update(recordDraft.id, {
+        const saved = await window.coc.records.update(recordDraft.id, {
           ...input,
           expectedUpdatedAt: recordDraft.expectedUpdatedAt,
-          dateSource: recordDraft.playDate ? 'manual' : 'none'
+          dateSource: recordDraft.playDate
+            ? original && original.playDate === recordDraft.playDate ? original.dateSource : 'manual'
+            : 'none'
         })
+        if(saved.status==='valid' && saved.lastError) {
+          setRecordDraft(undefined)
+          setMessage(saved.lastError)
+          return
+        }
       } else {
-        await window.coc.records.create({
+        const added = await window.coc.records.create({
           moduleId: recordDraft.moduleId,
           ...(recordDraft.sequenceNo !== undefined ? { sequenceNo: recordDraft.sequenceNo } : {}),
           ...input
         })
+        if(recordDraft.fetchAfter&&added.sourceType==='online'&&added.link){
+          setRecordDraft(undefined)
+          setMessage('场次已创建，正在获取完整正文…')
+          try{
+            const checked=await window.coc.records.probe(added.id)
+            setMessage(checked.lastError || (checked.status==='valid' && checked.rawContent?.messages.length ? '完整正文已保存。' : '链接已保存，未获取到正文。'))
+          }catch{setMessage('链接已保存，正文获取失败，请在批量检测中重试。')}
+          return
+        }
       }
       setRecordDraft(undefined)
-    }, '场次已保存')
+      setMessage('场次已保存')
+    })
   }
 
   const openRecordEditor = (module: ModuleRecord, sequenceNo?: number): void => {
@@ -1480,7 +1723,7 @@ export default function App(): React.JSX.Element {
       name: sequenceNo !== undefined ? sessionNameFor(module.name, sequenceNo) : '',
       link: '',
       playDate: '',
-      manualContent: '',
+      manualContent: '', fetchAfter: true,
       ...(sequenceNo !== undefined ? { sequenceNo } : {})
     })
   }
@@ -1526,102 +1769,47 @@ export default function App(): React.JSX.Element {
     setRecordDraft(draft)
   }
 
+  // A renderer connected to an older preload can only confirm a single, non-destructive operation.
+  // All current packages use the transactional table IPC below, including one-row imports.
+  const singleImport = async (rows:TableImportRow[]) => {
+    const row=rows[0]
+    const target=snapshot.modules.find(m=>m.name.toLowerCase()===row?.moduleName.toLowerCase())
+    if (rows.length!==1 || !row || !target || !row.link || row.kps.length || row.pairs.length || row.manualContent)
+      throw new Error('需要与当前界面匹配的程序文件才能安全批量导入。请重新打开更新后的程序。')
+    const duplicate=await window.coc.records.findDuplicate(target.id,row.link)
+    if(duplicate && (duplicate.rawContent || duplicate.manualContent || duplicate.name!==row.sessionName ||
+      (row.playDate && row.playDate!==duplicate.playDate)))
+      throw new Error('旧版导入接口不能安全更新这条记录。请重新打开更新后的程序。')
+    return { row,target,duplicate,summary:{modules:0,records:duplicate?0:1,updated:duplicate?1:0,
+      skipped:0,newModules:[],token:JSON.stringify([target.id,duplicate?.id,duplicate?.updatedAt,row])} }
+  }
+  const previewTableRows = async (rows: TableImportRow[]) => {
+    if(typeof window.coc.records.previewTable==='function')return window.coc.records.previewTable(rows)
+    return (await singleImport(rows)).summary
+  }
   const importTableRows = async (
-    rows: TableImportRow[]
-  ): Promise<{ modules: number; records: number; updated: number; skipped: number; newModules: string[] }> => {
-    const known = new Map(snapshot.modules.map((module) => [module.name.toLowerCase(), module]))
-    // 状态是模组级的，表格里却每行都有；先扫一遍，任一行为该模组填了状态就采用，
-    // 避免“状态填在第二行、模组却在第一行就建好了”导致漏读。
-    const playStatusByModule = new Map<string, ModulePlayStatus>()
-    for (const row of rows) {
-      const key = row.moduleName.toLowerCase()
-      if (row.playStatus && !playStatusByModule.has(key)) playStatusByModule.set(key, row.playStatus)
-    }
-    const newModules: string[] = []
-    const touchedModuleIds = new Set<string>()
-    let createdModules = 0
-    let createdRecords = 0
-    let updatedRecords = 0
-    let skipped = 0
-    for (const row of rows) {
-      const key = row.moduleName.toLowerCase()
-      let module = known.get(key)
-      const incoming = { kps: row.kps, pairs: row.pairs }
-      if (!module) {
-        // 表格填了就用表格的，没填才落到“未开始”
-        module = await window.coc.modules.create({
-          name: row.moduleName,
-          playStatus: playStatusByModule.get(key) ?? 'not_started',
-          kps: incoming.kps,
-          pairs: incoming.pairs
-        })
-        createdModules += 1
-        newModules.push(module.name)
-        known.set(key, module)
-      } else if (incoming.kps.length || incoming.pairs.length) {
-        // 已有模组不采信表格里的跑团状态：那是用户自己的判断，
-        // 不该被一张可能过期的表格覆盖（与链接状态同样的取舍）。
-        const merged = mergeImportedParticipants({ kps: module.kps, pairs: module.pairs }, incoming)
-        module = await window.coc.modules.update(module.id, merged)
-        known.set(key, module)
-      }
-      // 手动场次没有链接：只按唯一的同模组同名候选更新，重名有歧义时保留原记录并新增。
-      const manualCandidates = row.manualContent ? snapshot.records.filter((record) =>
-        record.moduleId === module.id && record.name === row.sessionName && record.manualContent && (!row.link || record.link === row.link)
-      ) : []
-      const duplicate = row.manualContent
-        ? (manualCandidates.length === 1 ? manualCandidates[0] : undefined)
-        : row.link ? await window.coc.records.findDuplicate(module.id, row.link) : undefined
+    rows: TableImportRow[],
+    preview?: ImportOutcome & { token?: string }
+  ): Promise<ImportOutcome> => {
+    if (!preview?.token) throw new Error('请重新预览后确认导入。')
+    let result: ImportOutcome
+    if(typeof window.coc.records.commitTable==='function') {
+      result = await window.coc.records.commitTable(rows,preview.token)
+    } else {
+      const {row,target:module,duplicate,summary}=await singleImport(rows)
+      if(summary.token!==preview.token)throw new Error('场次已变化，请重新预览。')
+      const touchedModuleIds=new Set<string>()
       touchedModuleIds.add(module.id)
-      if (duplicate) {
-        // 导入不能覆盖已修改、删除或重新署名的场次。
-        if (row.manualContent && row.manualContent !== duplicate.manualContent && hasLogEdits(duplicate)) {
-          skipped += 1
-          continue
-        }
-        // 导出表再导入：用表内信息覆盖更新已存在场次。
-        // 在线场次仍重置检测；手动场次由仓库保留正文及 manual 状态，不触发网络抓取。
-        await window.coc.records.update(duplicate.id, {
-          expectedUpdatedAt: duplicate.updatedAt,
-          name: row.sessionName,
-          ...(row.manualContent ? { manualContent: row.manualContent } : {}),
-          ...(row.playDate ? { playDate: row.playDate, dateSource: 'manual' as const } : {})
-        })
-        await window.coc.records.resetProbe(duplicate.id)
-        updatedRecords += 1
-        continue
-      }
-      try {
-        await window.coc.records.create({
-          moduleId: module.id,
-          name: row.sessionName,
-          link: row.link,
-          ...(row.manualContent ? { manualContent: row.manualContent } : {}),
-          ...(row.playDate ? { playDate: row.playDate } : {})
-        })
-        createdRecords += 1
-      } catch {
-        skipped += 1
-      }
+      if(duplicate) await window.coc.records.resetProbe(duplicate.id)
+      else await window.coc.records.create({
+        moduleId:module.id, name:row.sessionName, link:row.link, playDate:row.playDate
+      })
+      for (const moduleId of touchedModuleIds) await window.coc.records.realignSequences(moduleId)
+      result=summary
     }
-    // 0.6.6：整批导完再统一校正一次编号。逐条改名改号时，两场编号互换这类情况
-    // 会因为目标编号还被对方占着而谁都动不了；整批重排才能正确换过来。
-    for (const moduleId of touchedModuleIds) {
-      try {
-        await window.coc.records.realignSequences(moduleId)
-      } catch {
-        // 校正失败不该让整次导入算失败：场次与名称已经写进去了，
-        // 编号留待用户下次改名或升级迁移时再对齐。
-      }
-    }
-    await refresh()
-    return {
-      modules: createdModules,
-      records: createdRecords,
-      updated: updatedRecords,
-      skipped,
-      newModules
-    }
+    try { await refresh() }
+    catch { setMessage('导入已保存，列表刷新失败。请重新打开应用查看，避免重复导入。') }
+    return result
   }
   /** 只读选择七版模板并进入未保存草稿；取消或解析失败不写数据库。@returns 无返回值。 */
   const importCoc7Character = async (): Promise<void> => {
@@ -1648,36 +1836,61 @@ export default function App(): React.JSX.Element {
     }
   }
 
-  const createCharacter = async (): Promise<void> => {
-    try {
-      const character = await window.coc.characters.create({ edition: 7 })
-      await refresh()
-      setCharacterId(character.id)
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : '无法新建角色卡')
-    }
+  const createCharacter = (): void => {
+    setMessage(undefined)
+    setEditingCard({ base: createEmptyCharacter({ edition: 7 }), isNew: true })
   }
 
-  const saveCharacter = async (data: CharacterData): Promise<void> => {
+  const saveCharacter = async (data: CharacterData, asCopy = false): Promise<void> => {
+    if (!editingCard) return
     try {
-      await window.coc.characters.update(data.id, data)
-      await refresh()
-      setCharacterId(undefined)
-      setMessage('角色卡已保存')
+      if (editingCard.isNew || asCopy) await window.coc.characters.create({ draft: data })
+      else await window.coc.characters.update(editingCard.base.id, data, editingCard.base.updatedAt)
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : '角色卡保存失败')
+      setEditingCard({
+        ...editingCard,
+        error: error instanceof Error ? error.message : '角色卡保存失败，草稿已保留。'
+      })
+      // Refresh the list behind the editor. Neither the draft nor its baseline changes.
+      await refresh().catch(() => undefined)
+      return
+    }
+    // The write committed. Retrying a failed list refresh must never duplicate a new card.
+    setEditingCard(undefined)
+    try {
+      await refresh()
+      setMessage(asCopy ? '已另存为新卡，原卡未改动。' : '角色卡已保存')
+    } catch {
+      setMessage('角色卡已保存，列表刷新失败，请重新打开应用查看。')
     }
   }
 
   const requestDeleteCharacter = (character: CharacterData): void => {
     setConfirmOptions({
       title: '删除角色卡',
-      text: `删除角色卡“${character.basic.name || '未命名调查员'}”？模组内的 PC 名字会保留。`,
+      text: `删除角色卡“${character.basic.name || '未命名调查员'}”？模组内的 PC 名字会保留。未保存的编辑将一并丢弃。`,
       confirmLabel: '确认删除',
       danger: true,
       onConfirm: async () => {
-        await run(() => window.coc.characters.delete(character.id), '角色卡已删除')
-        setCharacterId(undefined)
+        setDeletingCard(true)
+        try {
+          await window.coc.characters.delete(character.id, character.updatedAt)
+        } catch (error) {
+          const message = error instanceof Error ? error.message : '删除失败，草稿已保留。'
+          // 刷新卡片列表供下次打开，当前编辑器仍保留原草稿和版本。
+          await refresh().catch(() => undefined)
+          setEditingCard((card) => (card?.base.id === character.id ? { ...card, error: message } : card))
+          return
+        } finally {
+          setDeletingCard(false)
+        }
+        setEditingCard(undefined)
+        try {
+          await refresh()
+          setMessage('角色卡已删除')
+        } catch {
+          setMessage('角色卡已删除，列表刷新失败，请重新打开应用查看。')
+        }
       }
     })
   }
@@ -1698,17 +1911,20 @@ export default function App(): React.JSX.Element {
       <div className="workspace">
         <nav className="sidebar" aria-label="主导航">
 
-          {(['records', 'characters', 'resources', 'notes', 'settings'] as const).map((item) => (
+          {(['records', 'characters', 'journal', 'resources', 'notes', 'settings'] as const).map((item) => (
             <button
               className={page === item ? 'nav-item active' : 'nav-item'}
               key={item}
-              onClick={() => setPage(item)}
+              disabled={journalBusy}
+              aria-current={page === item ? 'page' : undefined}
+              onClick={() => item === 'journal' ? openJournal() : setPage(item)}
             >
               <span className="nav-dot" />
               {
                 {
                   records: '跑团记录汇总',
                   characters: '调查员角色卡',
+                  journal: '跑团档案',
                   resources: '资料汇总',
                   notes: '跑团闲记',
                   settings: '数据与设置'
@@ -1766,17 +1982,63 @@ export default function App(): React.JSX.Element {
               )}
             </div>
           </header>
-          <div className={page === 'records' ? 'content records-content' : 'content'}>
-            {message && (
-              <div className={messageClosing ? 'notice toast-closing' : 'notice'} role="status">
-                <span>{message}</span>
-                <button aria-label="关闭提示" onClick={() => setMessage(undefined)}>
-                  ×
-                </button>
+          <div className={page === 'records' ? 'content records-content' : page === 'journal' ? 'content journal-content' : 'content'}>
+            {cacheWarning > 0 && page === 'records' && (
+              <div className="section-heading" role="alert">
+                <span className="warning-text">还有 {cacheWarning} 场磁盘缓存未同步。正文保存在数据库中，请检查磁盘空间与目录权限后重启。</span>
+                <button className="secondary" onClick={() => setCacheWarning(0)}>知道了</button>
               </div>
+            )}
+            {page === 'journal' && imageNotice}
+            {message && !(page === 'journal' && imageNotice) && (
+              <Notice value={message} setMessage={setMessage} closing={messageClosing} />
             )}
             {loading ? (
               <div className="empty-state">正在读取本地数据…</div>
+            ) : page === 'journal' ? (
+              <JournalPanel
+                suspended={!!detailRecordId}
+                onBusyChange={setJournalBusy}
+                initialCard={journalCard}
+                initialTransfer={journalTransfer}
+                library={snapshot}
+                filters={snapshot.settings.filterPreset}
+                image={(title, lines, report) =>
+                  report ? saveWithNotice(() => saveReportImage(report)) : saveTextImage(title, lines)
+                }
+                load={async (ids) => {
+                  const wanted = new Set(ids)
+                  return snapshot.records.filter((r) => wanted.has(r.id))
+                }}
+                close={() => setPage(journalReturn.current)}
+                read={async (id, msg) => {
+                  setDetailQuery('')
+                  setDetailMessageIndex(undefined)
+                  setJournalFocus(msg)
+                  setDetailRecordId(id)
+                }}
+                send={async (json) =>
+                  (await window.coc.app.saveArchive(json)) ? '合并文件已保存，请妥善保管。' : '已取消保存。'
+                }
+                receive={() =>
+                  new Promise((resolve, reject) => {
+                    const input = document.createElement('input')
+                    input.type = 'file'
+                    input.accept = '.json,application/json'
+                    input.oncancel = () => resolve(undefined)
+                    input.onchange = () => {
+                      const file = input.files?.[0]
+                      if (!file) resolve(undefined)
+                      else void file.text().then(resolve, reject)
+                    }
+                    input.click()
+                  })
+                }
+                commit={async (pack, keys, expected) => {
+                  await window.coc.app.mergeArchive(pack, keys, expected)
+                  await refresh()
+                }}
+              />
             ) : page === 'records' ? (
               <>
                 <div className="toolbar records-toolbar">
@@ -1822,7 +2084,10 @@ export default function App(): React.JSX.Element {
                 ) : (
                   <div className="module-list">
                     {snapshot.modules.map((module, moduleIndex) => {
-                      const records = snapshot.records.filter((record) => record.moduleId === module.id)
+                      const records = recordsByModule.get(module.id) ?? []
+                      const recordHits = search.completed.get(module.id)?.hits ?? []
+                      const searching = search.jobs.has(module.id) && !search.completed.has(module.id)
+                      const outlineHits = module.collapsed ? [] : moduleOutlineHits(module)
                       const allSelected =
                         records.length > 0 && records.every((record) => selected.has(record.id))
                       return (
@@ -1943,7 +2208,7 @@ export default function App(): React.JSX.Element {
                                 </span>
                                 <div className="module-search-box">
                                   <input
-                                    className="module-search"
+                                    className="module-search" aria-busy={searching}
                                     type="text"
                                     aria-label={`在模组“${module.name}”的全部场次正文内搜索`}
                                     placeholder="全模组正文搜索"
@@ -1967,18 +2232,18 @@ export default function App(): React.JSX.Element {
                                   )}
                                 </div>
                               </div>
-                              {(moduleSearchHits(module).length > 0 ||
-                                moduleOutlineHits(module).length > 0) && (
+                              {(recordHits.length > 0 ||
+                                outlineHits.length > 0) && (
                                 <div className="module-search-results">
                                   <div className="module-search-head">
                                     在“{module.name}”中找到{' '}
-                                    {moduleSearchHits(module).length > 0 &&
-                                      `${moduleSearchHits(module).length} 场正文`}
-                                    {moduleSearchHits(module).length > 0 &&
-                                      moduleOutlineHits(module).length > 0 &&
+                                    {recordHits.length > 0 &&
+                                      `${recordHits.length} 场正文`}
+                                    {recordHits.length > 0 &&
+                                      outlineHits.length > 0 &&
                                       '、'}
-                                    {moduleOutlineHits(module).length > 0 &&
-                                      `${moduleOutlineHits(module).length} 份导图`}
+                                    {outlineHits.length > 0 &&
+                                      `${outlineHits.length} 份导图`}
                                     匹配
                                     <button
                                       className="text-button"
@@ -1990,7 +2255,7 @@ export default function App(): React.JSX.Element {
                                     </button>
                                   </div>
                                   <ul>
-                                    {moduleSearchHits(module).map((hit) => (
+                                    {recordHits.map((hit) => (
                                       <li key={hit.recordId}>
                                         <button
                                           className="module-search-hit"
@@ -2029,7 +2294,7 @@ export default function App(): React.JSX.Element {
                                     ))}
                                     {/* 0.6.8：导图大纲的命中。按「命中了哪几个节点」展示，
                                         点「预览」直接打开那张导图。 */}
-                                    {moduleOutlineHits(module).map((hit) => (
+                                    {outlineHits.map((hit) => (
                                       <li key={hit.resourceId}>
                                         <div className="module-search-hit outline-hit">
                                           <span className="module-search-hit-head">
@@ -2124,8 +2389,10 @@ export default function App(): React.JSX.Element {
                                               }
                                               onClick={() =>
                                                 void run(
-                                                  () => window.coc.records.probe(record.id),
-                                                  '检测完成'
+                                                  async () => {
+                                                    const result=await window.coc.records.probe(record.id)
+                                                    setMessage(result.lastError || (result.status==='valid' ? '完整正文已保存。' : '本次未获取到有效正文。'))
+                                                  }
                                                 )
                                               }
                                             >
@@ -2137,7 +2404,8 @@ export default function App(): React.JSX.Element {
                                               <button
                                                 className="text-button"
                                                 key={format}
-                                                onClick={() => void exportRecord(record.id, format)}
+                                                onClick={() => format === 'raw' ? void exportRecord(record.id, format) :
+                                                  setSingleExport({ id:record.id, moduleId:record.moduleId, format, patch:{} })}
                                               >
                                                 {exportFormatLabel(format)}
                                               </button>
@@ -2230,6 +2498,7 @@ export default function App(): React.JSX.Element {
                 modules={snapshot.modules}
                 resources={snapshot.resources}
                 hiddenGroups={snapshot.settings.hiddenResourceGroups ?? []}
+                retainedGroups={snapshot.settings.retainedResourceGroups ?? []}
                 creating={resourceCreating}
                 onCreatingHandled={() => setResourceCreating(undefined)}
                 onChanged={refresh}
@@ -2253,30 +2522,26 @@ export default function App(): React.JSX.Element {
                           </span>
                           <span className="edition-badge">第{character.edition === 7 ? '七' : '六'}版</span>
                         </div>
-                        <button
-                          className="character-card-main"
-                          onClick={() => setCharacterId(character.id)}
-                        >
-                          <strong>{character.basic.name || '未命名调查员'}</strong>
-                          <span>{character.basic.age || '未关联年龄'} · {character.basic.occupation || '未填写职业'}</span>
-                          <span className="attribute-summary">
-                            力量 {character.attrs.STR} · 体质 {character.attrs.CON} · 敏捷{' '}
-                            {character.attrs.DEX} · 智力 {character.attrs.INT}
-                          </span>
-                          <span className="character-skills">
-                            {topSkills.map((skill) => `${skill.name} ${skillFinal(skill)}`).join(' · ')}
-                          </span>
-                        </button>
-                        <div className="character-card-actions">
+                        <div className="character-card-heading">
                           <button
-                            className="icon-button module-remove"
-                            aria-label={`删除角色卡 ${character.basic.name || '未命名调查员'}`}
-                            title="删除角色卡"
-                            onClick={() => requestDeleteCharacter(character)}
+                            className="character-card-main"
+                            aria-label={`编辑角色卡 ${character.basic.name || '未命名调查员'}`}
+                            onClick={() => {
+                              setMessage(undefined)
+                              setEditingCard({ base: character, isNew: false })
+                            }}
                           >
-                            <XIcon />
+                            <strong>{character.basic.name || '未命名调查员'}</strong>
                           </button>
                         </div>
+                        <span>{character.basic.age || '未关联年龄'} · {character.basic.occupation || '未填写职业'}</span>
+                        <span className="attribute-summary">
+                          力量 {character.attrs.STR} · 体质 {character.attrs.CON} · 敏捷{' '}
+                          {character.attrs.DEX} · 智力 {character.attrs.INT}
+                        </span>
+                        <span className="character-skills">
+                          {topSkills.map((skill) => `${skill.name} ${skillFinal(skill)}`).join(' · ')}
+                        </span>
                       </article>
                     )
                   })}
@@ -2330,12 +2595,16 @@ export default function App(): React.JSX.Element {
                 <section className="settings-card">
                   <h2>备份与恢复</h2>
                   <p>可只备份应用数据，也可将应用已登记的归档文件一并保存。恢复前会先显示内容摘要。</p>
+                  <p>普通备份不含书签、收藏、线索和调查员生涯。请另存跑团档案。修改历史和阅读进度仅保存在本机。</p>
                   <div className="header-actions">
                     <button className="primary" onClick={() => setBackupChoiceOpen(true)}>
                       导出备份
                     </button>
                     <button className="secondary" onClick={() => void chooseRestore()}>
                       恢复备份
+                    </button>
+                    <button className="secondary" onClick={() => openJournal(undefined, true)}>
+                      另存跑团档案
                     </button>
                   </div>
                 </section>
@@ -2345,13 +2614,13 @@ export default function App(): React.JSX.Element {
                   <div className="segmented">
                     <button
                       className={snapshot.settings.theme === 'light' ? 'active' : ''}
-                      onClick={() => void run(() => window.coc.settings.update({ theme: 'light' }))}
+                      onClick={() => void saveTheme('light')}
                     >
                       浅色
                     </button>
                     <button
                       className={snapshot.settings.theme === 'dark' ? 'active' : ''}
-                      onClick={() => void run(() => window.coc.settings.update({ theme: 'dark' }))}
+                      onClick={() => void saveTheme('dark')}
                     >
                       深色
                     </button>
@@ -2371,6 +2640,7 @@ export default function App(): React.JSX.Element {
                 </section>
                 <section className="settings-card">
                   <h2>阅读设置</h2>
+                  <p className="muted">阅读和正文导出的默认选项，模组可单独设置。</p>
                   <ReadingOptions preset={snapshot.settings.filterPreset}
                     onPreset={(patch) => saveReading(patch).catch((error: unknown) => {
                       setMessage(error instanceof Error ? error.message : '保存阅读设置失败')
@@ -2479,11 +2749,12 @@ export default function App(): React.JSX.Element {
       )}
       {recordDraft && (
         <RecordEditor
+          key={recordDraft.id ?? 'new'}
           draft={recordDraft}
           modules={snapshot.modules}
           onChange={onRecordDraftChange}
           onCancel={() => setRecordDraft(undefined)}
-          onSave={() => void saveRecord()}
+          onSave={(value) => void saveRecord(value)}
         />
       )}
       {sequencePicker && (
@@ -2511,6 +2782,8 @@ export default function App(): React.JSX.Element {
           const record = snapshot.records.find((item) => item.id === detailRecordId)
           return record ? (
             <RecordDetail
+              key={record.id}
+              focusMessageId={journalFocus}
               record={record}
               preset={snapshot.settings.filterPreset}
               initialQuery={detailQuery}
@@ -2519,6 +2792,7 @@ export default function App(): React.JSX.Element {
               onOrganize={() => setTools({ moduleId: record.moduleId, recordId: record.id })}
               onSave={(action, version) => organize(record.moduleId, record.id, action, version)}
               onClose={() => {
+                setJournalFocus(undefined)
                 setDetailRecordId(undefined)
                 setDetailQuery('')
                 setDetailMessageIndex(undefined)
@@ -2542,16 +2816,34 @@ export default function App(): React.JSX.Element {
           />
         )
       })()}
+      {singleExport && (
+        <Modal title={'导出 ' + exportFormatLabel(singleExport.format)} onClose={() => setSingleExport(undefined)}>
+          <div className="form-grid export-dialog">
+            <ExportPreferences global={snapshot.settings.filterPreset} modules={[singleExport.moduleId]}
+              value={singleExport.patch} change={patch => setSingleExport({ ...singleExport, patch })} />
+          </div>
+          <footer className="modal-actions">
+            <button className="secondary" onClick={() => setSingleExport(undefined)}>取消</button>
+            <button className="primary" onClick={() => {
+              setSingleExport(undefined)
+              void exportRecord(singleExport.id, singleExport.format,
+                exportPreset(snapshot.settings.filterPreset, singleExport.moduleId, singleExport.patch))
+            }}>保存导出文件</button>
+          </footer>
+        </Modal>
+      )}
       {exportAction && (
         <ExportDialog
           action={exportAction}
+          global={snapshot.settings.filterPreset}
+          modules={snapshot.records.filter(row => selected.has(row.id)).map(row => row.moduleId)}
           selectedCount={selected.size}
           onClose={() => setExportAction(undefined)}
-          onConfirm={(format, scope) => void executeExport(format, scope)}
+          onConfirm={(format, scope, patch) => void executeExport(format, scope, patch)}
         />
       )}
       {tableImportOpen && (
-        <RecordImportDialog onClose={() => setTableImportOpen(false)} onImport={importTableRows} />
+        <RecordImportDialog onClose={() => setTableImportOpen(false)} onPreview={previewTableRows} onImport={importTableRows} />
       )}
       {batchCheckOpen && (
         <BatchCheckDialog
@@ -2570,19 +2862,22 @@ export default function App(): React.JSX.Element {
             onSave={saveImportedCharacter}
           />
         )}
-        {characterId &&
-        (() => {
-          const character = snapshot.characters.find((item) => item.id === characterId)
-          return character ? (
-            <CharacterEditor
-              character={character}
-              modules={snapshot.modules}
-              onClose={() => setCharacterId(undefined)}
-              onSave={(data) => void saveCharacter(data)}
-              onDelete={() => requestDeleteCharacter(character)}
-            />
-          ) : null
-        })()}
+      {/* 查看生涯时保留编辑器实例、输入内容、滚动位置和打开时的版本。 */}
+      {editingCard && (
+        <div hidden={page !== 'characters'} inert={deletingCard || !!confirmOptions}>
+          <CharacterEditor
+            key={editingCard.base.id}
+            character={editingCard.base}
+            modules={snapshot.modules}
+            onClose={() => setEditingCard(undefined)}
+            onSave={saveCharacter}
+            onOpenCareer={editingCard.isNew ? undefined : () => openJournal(editingCard.base.id)}
+            onDelete={editingCard.isNew ? undefined : () => requestDeleteCharacter(editingCard.base)}
+            isNew={editingCard.isNew}
+            saveError={editingCard.error}
+          />
+        </div>
+      )}
       {confirmOptions && (
         <ConfirmDialog options={confirmOptions} onClose={() => setConfirmOptions(undefined)} />
       )}
@@ -2617,6 +2912,8 @@ export default function App(): React.JSX.Element {
             void (async () => {
               try {
                 const deleted = await window.coc.backup.clearData(options)
+                await clearJournal()
+                for(const k of Object.keys(localStorage))if(/^(coc-reader-position-v1|coc-reader-preset-v1|coc\.record-review\.120:)/.test(k))localStorage.removeItem(k)
                 await refresh()
                 setClearDataOpen(false)
                 setMessage(`应用数据已清空；同时删除了 ${deleted} 个已登记归档文件。`)

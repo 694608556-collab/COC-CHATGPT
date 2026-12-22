@@ -1,0 +1,298 @@
+.jr-panel {
+  /* Windows fractional scaling may round a CSS pixel down. Keep hit boxes above 44px. */
+  --jr-control: max(46px, 2.95em);
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--text);
+  border-radius: 14px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+.jr-head {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 10px;
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--line);
+}
+.jr-scroll {
+  min-height: 0;
+  padding: 0 20px 20px;
+}
+.jr-panel fieldset {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.jr-panel h3 {
+  margin: 18px 0 10px;
+  font-size: 1.04em;
+}
+.jr-panel small,
+.jr-panel p {
+  color: var(--muted);
+  white-space: pre-wrap;
+  line-height: 1.65;
+  margin: 8px 0;
+}
+.jr-panel strong,
+.jr-panel summary {
+  color: var(--accent);
+  font-weight: 600;
+}
+.jr-panel summary {
+  cursor: pointer;
+  padding: 10px 0;
+}
+.jr-panel article,
+.jr-panel .jr-row {
+  display: block;
+  text-align: left;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 16px;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  margin-top: 12px;
+  white-space: pre-wrap;
+}
+.jr-panel .jr-row small {
+  display: block;
+  margin: 0 0 4px;
+}
+.jr-panel .jr-resume {
+  background: var(--accent-soft, rgba(109, 69, 245, 0.09));
+  border-color: transparent;
+}
+.jr-panel blockquote,
+.jr-diff {
+  border-left: 3px solid var(--line);
+  padding-left: 12px;
+  margin: 10px 0;
+  white-space: pre-wrap;
+}
+.jr-panel .jr-bar,
+.jr-panel .jr-picks,
+.jr-panel .jr-grid {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+}
+.jr-panel .jr-mark {
+  padding-block: 14px;
+}
+.jr-panel .jr-mark > .jr-bar:first-child,
+.jr-panel .jr-mark > .jr-bar small {
+  margin: 0;
+}
+.jr-panel .jr-mark > .jr-bar + p {
+  margin-top: 6px;
+}
+.jr-panel .jr-bar > input:not([type='checkbox']) {
+  min-height: 34px;
+  padding-block: 5px;
+  flex: 1;
+  min-width: 100px;
+  width: auto;
+}
+.jr-panel .jr-picks,
+.jr-panel .jr-grid,
+.jr-days {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.jr-panel .jr-picks,
+.jr-panel .jr-month {
+  align-items: end;
+}
+.jr-panel .jr-month {
+  display: grid;
+  grid-template-columns: var(--jr-control) minmax(0, 1fr) var(--jr-control);
+  width: min(100%, 380px);
+  gap: 10px;
+  margin: 10px auto 0;
+}
+.jr-panel .jr-head .jr-picks {
+  display: flex;
+  min-width: 0;
+  margin: 0;
+}
+.jr-panel .jr-head .jr-picks > * {
+  flex: 1;
+}
+.jr-panel .jr-picks > *,
+.jr-panel .jr-month > * {
+  min-width: 0;
+}
+.jr-panel .dropdown-field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0;
+  margin: 0;
+  font: inherit;
+  color: var(--text);
+}
+.jr-panel .dropdown-field > label {
+  margin: 0;
+  padding: 0;
+  font-size: 0.9em;
+  color: var(--muted);
+}
+.jr-panel .jr-grid {
+  grid-template-columns: repeat(auto-fit, minmax(118px, 1fr));
+}
+.jr-panel input:not([type='checkbox']),
+.jr-panel textarea,
+.jr-panel button {
+  appearance: none;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  color: var(--text);
+  padding: 9px 12px;
+  border-radius: 10px;
+  min-height: 44px;
+  font: inherit;
+  box-sizing: border-box;
+  max-width: 100%;
+  white-space: normal;
+}
+.jr-panel button {
+  cursor: pointer;
+}
+.jr-panel button:disabled {
+  opacity: 0.47;
+  cursor: default;
+}
+.jr-panel input:not([type='checkbox']),
+.jr-panel textarea {
+  width: 100%;
+  min-width: 0;
+  margin: 5px 0;
+}
+.jr-panel textarea {
+  min-height: 110px;
+  resize: vertical;
+}
+.jr-panel label {
+  display: block;
+  padding: 6px 0;
+}
+.jr-panel input[type='checkbox'] {
+  margin-right: 7px;
+  accent-color: var(--accent);
+}
+.jr-panel .jr-primary,
+.jr-panel .jr-days .jr-primary {
+  background: var(--accent);
+  color: #fff;
+  border-color: transparent;
+}
+.jr-panel :focus-visible,
+.jr-panel button:hover:not(:disabled) {
+  border-color: var(--accent);
+  outline: none;
+  box-shadow: 0 0 0 3px var(--accent-soft, rgba(109, 69, 245, 0.14));
+}
+.jr-panel .jr-feedback {
+  color: var(--accent);
+  padding: 4px 20px 8px;
+  margin: 0;
+}
+.jr-days {
+  margin: 12px 0;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 4px;
+  text-align: center;
+}
+.jr-panel .jr-days button {
+  border-color: transparent;
+  padding: 3px;
+  color: var(--accent);
+  background: var(--accent-soft, rgba(109, 69, 245, 0.1));
+  font-weight: 600;
+}
+.jr-panel .jr-days button:disabled {
+  background: transparent;
+  color: var(--muted);
+  font-weight: 400;
+}
+/* A labelled selector includes its own caption. Align the actual trigger with each adjacent action. */
+.jr-panel .jr-picks button,
+.jr-panel .jr-month button,
+.jr-panel .jr-head .jr-close {
+  margin: 0;
+  min-height: var(--jr-control);
+  font: inherit;
+  line-height: 1.35;
+  padding: 7px 12px;
+}
+.jr-panel .jr-head .jr-close,
+.jr-panel .jr-month > button {
+  display: grid;
+  place-items: center;
+  height: var(--jr-control);
+  width: var(--jr-control);
+  padding: 0;
+  color: var(--muted);
+}
+.jr-panel .jr-month > button {
+  color: var(--accent);
+  font-weight: 600;
+}
+.jr-panel .dropdown-trigger > span:first-child {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.jr-panel .jr-picks + input[type='search'] {
+  margin-top: 6px;
+}
+@media (max-width: 500px) {
+  .jr-scroll {
+    padding: 0 13px 15px;
+  }
+  .jr-head {
+    padding: 12px 13px;
+  }
+  .jr-panel article {
+    padding: 12px;
+  }
+  .jr-panel .jr-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .jr-panel button {
+    padding: 8px;
+  }
+  .jr-panel .jr-picks button,
+  .jr-panel .jr-month .dropdown-trigger {
+    padding-inline: 7px;
+  }
+  .jr-panel .jr-picks,
+  .jr-panel .jr-month,
+  .jr-head {
+    gap: 8px;
+  }
+}
+
+@media (max-width: 365px) {
+  .jr-panel .jr-head .jr-picks {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .jr-panel .jr-picks > button {
+    padding-inline: 3px;
+  }
+  .jr-panel .jr-days button {
+    padding: 0;
+  }
+}

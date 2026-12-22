@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { MindmapPreviewApi } from '../../../shared/api'
+import type { Feedback } from './FileNotice'
 import type { ModuleRecord, ModuleResource, ModuleResourceKind } from '../../../shared/types'
 import { UNASSIGNED_GROUP } from '../../../shared/types'
 import { FolderIcon, PencilIcon, RefreshIcon, SolidTriangleIcon, XIcon } from './Icons'
@@ -22,6 +23,7 @@ export function ResourcesPage({
   modules,
   resources,
   hiddenGroups,
+  retainedGroups,
   creating,
   onCreatingHandled,
   onChanged,
@@ -31,11 +33,13 @@ export function ResourcesPage({
   resources: ModuleResource[]
   /** 已在资料汇总页被移除的分组（模组 id，以及未归属分组的哨兵） */
   hiddenGroups: string[]
+  /** 使用过且随后清空的分组应仍可拖回。 */
+  retainedGroups: string[]
   /** 页头按下了「+ 导图/链接/文件」 */
   creating?: ModuleResourceKind
   onCreatingHandled(): void
   onChanged(): Promise<void>
-  onNotice(text: string): void
+  onNotice(text: Feedback): void
 }): React.JSX.Element {
   const [draft, setDraft] = useState<{
     kind: ModuleResourceKind
@@ -66,7 +70,10 @@ export function ResourcesPage({
    * （0.7.2 起 e2e 里那两个用例会随机有一个失败，就是这个竞态）。
    * ref 是同步写入的，不受渲染时机影响。
    */
-  const draggingRef = useRef<string | undefined>(undefined)
+  const draggingRef = useRef<{ id: string; tile: HTMLElement } | undefined>(undefined)
+  useEffect(() => () => {
+    if (draggingRef.current) document.body.removeAttribute('data-dragging')
+  }, [])
 
   /**
    * 正在编辑信息的资料（0.8.0）。
@@ -98,14 +105,16 @@ export function ResourcesPage({
   const groups = useMemo(() => {
     const hidden = new Set(hiddenGroups)
     const knownModuleIds = new Set(modules.map((module) => module.id))
-    const byModule = modules
-      .map((module) => ({
-        key: module.id,
-        name: module.name,
-        resources: resources.filter((resource) => resource.moduleId === module.id)
-      }))
-      // 跑团汇总中新建的空模组不应自动出现在资料汇总；有资料的分组始终显示
-      .filter((group) => group.resources.length > 0)
+    const all = modules.map((module) => ({
+      key: module.id,
+      name: module.name,
+      resources: resources.filter((resource) => resource.moduleId === module.id)
+    }))
+    // 新模组默认没有资料分组。已有资料的始终显示，拖空的仍按原模组顺序显示。
+    const populated = all.filter((group) => group.resources.length > 0)
+    const visible = new Set(populated.map((group) => group.key))
+    for (const key of retainedGroups) if (!hidden.has(key)) visible.add(key)
+    const byModule = visible.size === populated.length ? populated : all.filter((g) => visible.has(g.key))
     // 未归属 = 没有归属 + 归属到一个已不存在的模组（兜底，避免资料凭空消失）
     const unassigned = resources.filter(
       (resource) => !resource.moduleId || !knownModuleIds.has(resource.moduleId)
@@ -118,7 +127,7 @@ export function ResourcesPage({
       /** 页面上实际会渲染的分组数；为 0 才显示空白引导页 */
       visibleCount: byModule.length + (unassignedVisible ? 1 : 0)
     }
-  }, [modules, resources, hiddenGroups])
+  }, [modules, resources, hiddenGroups, retainedGroups])
 
   const filePaths = useMemo(
     () => resources.map((resource) => resource.path).filter((value): value is string => Boolean(value)),
@@ -530,7 +539,10 @@ export function ResourcesPage({
     // 取 id 的顺序：调用方传入 → ref。
     // 不能只依赖 ref：dragend 有可能先于 drop 触发，那时 ref 已被清空，
     // 整个放置就静默失败了（e2e 里表现为「拖了但没反应」，且时好时坏）。
-    const id = draggedId ?? draggingRef.current
+    const id = draggedId ?? draggingRef.current?.id
+    // 移动后源卡片可能立即卸载。不能依赖后续 dragend 恢复提示框。
+    draggingRef.current?.tile.removeAttribute('data-dragging')
+    document.body.removeAttribute('data-dragging')
     draggingRef.current = undefined
     setDropTarget(undefined)
     if (!id) return
@@ -574,7 +586,7 @@ export function ResourcesPage({
          */
         draggable
         onDragStart={(event) => {
-          draggingRef.current = resource.id
+          draggingRef.current = { id: resource.id, tile: event.currentTarget }
           /*
            * 拖拽一开始就**同步**标记「正在拖这张」（0.8.0）。
            *
@@ -605,33 +617,20 @@ export function ResourcesPage({
           // 连续快速拖拽时，上一次的 dragend 有可能晚于下一次的 dragstart 才触发；
           // 若无条件清空，就会把刚开始的第二次拖拽一起抹掉，表现为「第二次拖了
           // 没反应」（0.7.2 的 e2e 用例此前会随机失败，就是这个原因）。
-          if (draggingRef.current !== resource.id) return
+          if (draggingRef.current?.tile !== event.currentTarget) return
           draggingRef.current = undefined
           document.body.removeAttribute('data-dragging')
           ;(event.currentTarget as HTMLElement).removeAttribute('data-dragging')
           setDropTarget(undefined)
         }}
-        onDragOver={(event) => {
-          // 卡片上的落点：用于组内排序。
-          //
-          // 这个守卫其实不是承重的——父级分组的 onDragOver 已经 preventDefault，
-          // 就算这里返回，浏览器仍会接受放置（变异测试验证过：把它改成直接
-          // return，组内排序用例照样通过）。保留它是为了只在高亮「有意义的落点」
-          // 时才给出反馈，而不是整组都亮。
-          const active = draggingRef.current
-          if (!active || active === resource.id) return
-          event.preventDefault()
-          event.stopPropagation()
-          event.dataTransfer.dropEffect = 'move'
-          setDropTarget(resource.id)
-        }}
         onDrop={(event) => {
+          // 组内排序只在 drop 时使用卡片索引，拖动途中的高亮交给所属分组。
           event.preventDefault()
           event.stopPropagation()
           // 从 dataTransfer 里取被拖的资料 id：这是浏览器保证能跨事件带过来的
           // 数据，不依赖 React state 或 ref 的时序
           const dragged = event.dataTransfer.getData('text/plain') || undefined
-          const active = dragged ?? draggingRef.current
+          const active = dragged ?? draggingRef.current?.id
           if (active && active !== resource.id) void dropInto(resource.moduleId, indexInGroup, active)
         }}
         onDoubleClick={() => void openResource(resource)}
@@ -744,13 +743,23 @@ export function ResourcesPage({
           (isDropTarget ? ' drop-target' : '')
         }
         key={key}
+        onDragEnter={() => {
+          if (draggingRef.current) setDropTarget(key)
+        }}
         onDragOver={(event) => {
           if (!draggingRef.current) return
           event.preventDefault()
           event.dataTransfer.dropEffect = 'move'
           setDropTarget(key)
         }}
-        onDragLeave={() => setDropTarget((current) => (current === key ? undefined : current))}
+        onDragLeave={(event) => {
+          // 在标题、图标和网格空隙间移动时也会冒泡 dragleave，只有真的离开本组才清掉描边。
+          const next = event.relatedTarget instanceof Node
+            ? event.relatedTarget
+            : document.elementFromPoint(event.clientX, event.clientY)
+          if (next && event.currentTarget.contains(next)) return
+          setDropTarget((current) => (current === key ? undefined : current))
+        }}
         onDrop={(event) => {
           event.preventDefault()
           // 同样优先用 dataTransfer 里的 id（见 renderCard 的说明）

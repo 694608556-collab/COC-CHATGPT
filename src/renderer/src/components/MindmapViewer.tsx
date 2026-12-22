@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { MindmapPreviewApi } from '../../../shared/api'
+import { fileSaved, type Feedback } from './FileNotice'
 import type { ModuleRecord, ModuleResource } from '../../../shared/types'
 import { extractSvgTextRuns, findSvgMatches, scrollToCenter } from '../../../shared/mindmap-search'
 import { CloseIcon } from './Icons'
@@ -100,7 +101,7 @@ export function MindmapViewer({
   modules: ModuleRecord[]
   onClose(): void
   onEdit(): void
-  onNotice(text: string): void
+  onNotice(text: Feedback): void
 }): React.JSX.Element {
   const [tab, setTab] = useState<'map' | 'outline'>('map')
   const [pageIndex, setPageIndex] = useState(0)
@@ -323,7 +324,7 @@ export function MindmapViewer({
     if (!resource.path) return
     try {
       const saved = await window.coc.resources.exportOutline(resource.path, resource.title || '导图大纲')
-      onNotice(`大纲已导出：${saved}`)
+      onNotice(fileSaved('大纲已导出至归档目录', saved))
     } catch (error) {
       onNotice(error instanceof Error ? error.message : '导出大纲失败')
     }

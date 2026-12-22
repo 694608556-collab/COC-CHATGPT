@@ -52,9 +52,23 @@ describe('character persistence', () => {
     const module = repository.createModule({ name: '长夜', playStatus: 'not_started', pairs: [{ pc: '林恩', pl: '小夏' }] })
     const character = repository.createCharacter({ edition: 7, moduleId: module.id, name: '林恩' })
 
-    repository.deleteCharacter(character.id)
+    repository.deleteCharacter(character.id, character.updatedAt)
     expect(repository.snapshot().characters).toHaveLength(0)
     expect(repository.findModule(module.id).pairs).toEqual([{ pc: '林恩', pl: '小夏' }])
+  })
+
+  it('rejects deletion from a stale editor before changing the card or its links', () => {
+    const mod = repository.createModule({ name: '旧站', playStatus: 'running' })
+    const card = repository.createCharacter({ edition: 7, moduleId: mod.id, name: '阿夏' })
+    const next = structuredClone(card)
+    next.basic.occupation = '医生'
+    const saved = repository.updateCharacter(card.id, next, card.updatedAt)
+    const linked = repository.findModule(mod.id)
+    expect(() => repository.deleteCharacter(card.id, card.updatedAt)).toThrow(/已有更新/)
+    expect(repository.findCharacter(card.id)).toEqual(saved)
+    expect(repository.findModule(mod.id)).toEqual(linked)
+    repository.deleteCharacter(card.id, saved.updatedAt)
+    expect(repository.snapshot().characters).toHaveLength(0)
   })
 
   it('links one card to several modules without touching their rosters', () => {

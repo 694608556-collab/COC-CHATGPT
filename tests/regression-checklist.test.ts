@@ -72,7 +72,9 @@ describe('regression checklist: previously reported issues', () => {
   })
 
   it('0.6.8 resources: page sits between characters and notes', () => {
-    expect(app).toContain("type Page = 'records' | 'characters' | 'resources' | 'notes' | 'settings'")
+    expect(app).toContain("type Page = 'records' | 'characters' | 'journal' | 'resources' | 'notes' | 'settings'")
+    expect(app).toContain("(['records', 'characters', 'journal', 'resources', 'notes', 'settings'] as const)")
+    expect(app).toContain("journal: '跑团档案'")
   })
 
   it('0.7.0 connector labels: relationship text is read and placed correctly', () => {

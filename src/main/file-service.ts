@@ -9,7 +9,9 @@ import {
   renderWordHtml
 } from '../shared/document-renderer'
 import { AppError } from '../shared/errors'
-import type { ArchiveEntry, NormalizedLog, SessionRecord } from '../shared/types'
+import { readingPreset } from '../shared/reading-preset'
+import { plainExport } from '../shared/log-filter'
+import type { ArchiveEntry, NormalizedLog, SessionRecord, FilterPreset } from '../shared/types'
 import { ArchivePathService } from './archive-path'
 import { JobManager, type JobSnapshot } from './job-manager'
 import type { AppRepository } from './repository'
@@ -63,11 +65,12 @@ export class FileService {
     private readonly jobs = new JobManager()
   ) {}
 
-  async exportRecord(recordId: string, format: LocalExportFormat): Promise<ArchiveEntry> {
+  async exportRecord(recordId: string, format: LocalExportFormat, filters?: Partial<FilterPreset>): Promise<ArchiveEntry> {
     const record = this.repository.findRecord(recordId)
     const module = this.repository.findModule(record.moduleId)
     const log = this.exportableLog(record)
     const settings = this.repository.getSettings()
+    const preset = readingPreset(settings.filterPreset, filters)
     const pathService = new ArchivePathService(() => settings.archiveDirectory)
     const date = record.playDate?.replace(/-/g, '') || '日期未知'
     const destination = pathService.availableFile(
@@ -81,27 +84,27 @@ export class FileService {
       const noCover = { cover: false }
       if (format === 'raw') fs.writeFileSync(temporary, renderRawLogJson(log), 'utf8')
       else if (format === 'txt')
-        fs.writeFileSync(temporary, renderLogText(log, settings.filterPreset), 'utf8')
+        fs.writeFileSync(temporary, renderLogText(log, preset), 'utf8')
       else if (format === 'doc')
         fs.writeFileSync(
           temporary,
-          renderWordHtml(module, session, settings.filterPreset, true, noCover),
+          renderWordHtml(module, session, preset, true, noCover),
           'utf8'
         )
       else if (format === 'dialogue-doc')
         fs.writeFileSync(
           temporary,
-          renderWordHtml(module, session, settings.filterPreset, false, noCover),
+          renderWordHtml(module, session, preset, false, noCover),
           'utf8'
         )
       else if (format === 'docx')
         fs.writeFileSync(
           temporary,
-          await createCombinedDocx(module, session, settings.filterPreset, noCover)
+          await createCombinedDocx(module, session, preset, noCover)
         )
       else {
         const pdf = await this.pdfPrinter(
-          renderCombinedHtml(module, session, settings.filterPreset, noCover)
+          renderCombinedHtml(module, session, preset, noCover)
         )
         if (pdf.subarray(0, 4).toString() !== '%PDF') throw new Error('PDF 文件头无效')
         fs.writeFileSync(temporary, pdf)
@@ -116,11 +119,11 @@ export class FileService {
     }
   }
 
-  async batchExport(recordIds: string[], format: LocalExportFormat): Promise<JobSnapshot<ArchiveEntry>> {
-    return this.jobs.run('batch-export', recordIds, (recordId) => this.exportRecord(recordId, format))
+  async batchExport(recordIds: string[], format: LocalExportFormat, filters?: Partial<FilterPreset>): Promise<JobSnapshot<ArchiveEntry>> {
+    return this.jobs.run('batch-export', recordIds, (recordId) => this.exportRecord(recordId, format, filters))
   }
 
-  async exportCombined(recordIds: string[], format: CombinedExportFormat): Promise<CombinedExportResult> {
+  async exportCombined(recordIds: string[], format: CombinedExportFormat, filters?: Partial<FilterPreset>): Promise<CombinedExportResult> {
     const selected = new Set(recordIds)
     const records = this.repository.snapshot().records.filter((record) => selected.has(record.id))
     if (!records.length) throw new AppError('COMBINE_EMPTY', 'VALIDATION', '请先选择需要合成的场次。')
@@ -141,6 +144,7 @@ export class FileService {
     if (!included.length)
       throw new AppError('COMBINE_NO_CONTENT', 'CONVERSION', '所选场次均无可用正文，未生成合集。')
     const settings = this.repository.getSettings()
+    const preset = readingPreset(settings.filterPreset, filters)
     const generatedDate = new Date().toISOString().slice(0, 10).replace(/-/g, '')
     const destination = new ArchivePathService(() => settings.archiveDirectory).batchFile(
       module.name,
@@ -149,11 +153,11 @@ export class FileService {
     const temporary = `${destination}.${process.pid}.tmp`
     try {
       if (format === 'txt')
-        fs.writeFileSync(temporary, renderCombinedText(module, included, settings.filterPreset), 'utf8')
+        fs.writeFileSync(temporary, renderCombinedText(module, included, preset), 'utf8')
       else if (format === 'docx')
-        fs.writeFileSync(temporary, await createCombinedDocx(module, included, settings.filterPreset))
+        fs.writeFileSync(temporary, await createCombinedDocx(module, included, preset))
       else {
-        const pdf = await this.pdfPrinter(renderCombinedHtml(module, included, settings.filterPreset))
+        const pdf = await this.pdfPrinter(renderCombinedHtml(module, included, preset))
         if (pdf.subarray(0, 4).toString() !== '%PDF') throw new Error('PDF 文件头无效')
         fs.writeFileSync(temporary, pdf)
       }
@@ -179,7 +183,7 @@ export class FileService {
   }
 
   private exportableLog(record: SessionRecord): NormalizedLog {
-    const log = record.rawContent ?? (record.manualContent ? manualLog(record) : undefined)
+    const log = record.rawContent ?? (record.manualContent ? plainExport(manualLog(record)) : undefined)
     if (!log) throw new AppError('EXPORT_CONTENT_MISSING', 'CONVERSION', '尚无可导出的正文，请先检测链接。')
     if (!record.manualContent && record.link !== record.cacheSourceUrl) {
       throw new AppError('EXPORT_CACHE_STALE', 'CONVERSION', '链接已经修改，请重新检测后再导出。')

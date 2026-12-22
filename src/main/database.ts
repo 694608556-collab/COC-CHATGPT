@@ -284,7 +284,12 @@ function cleanLinkedPairsInDatabase(connection: DatabaseSync): void {
 export class AppDatabase {
   readonly connection: DatabaseSync
 
-  constructor(readonly filePath: string) {
+  constructor(readonly filePath: string, readonly readOnly = false) {
+    if (readOnly) {
+      this.connection = new DatabaseSync(filePath, { readOnly: true })
+      this.connection.exec('PRAGMA query_only = ON; PRAGMA busy_timeout = 5000;')
+      return
+    }
     fs.mkdirSync(path.dirname(filePath), { recursive: true })
     this.connection = new DatabaseSync(filePath)
     this.connection.exec('PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;')
@@ -373,15 +378,21 @@ export class AppDatabase {
     return String(row?.integrity_check ?? row?.['integrity_check'] ?? 'unknown')
   }
 
+  private transactionDepth = 0
   transaction<T>(action: () => T): T {
-    this.connection.exec('BEGIN IMMEDIATE')
+    // Repository methods may form a small part of a confirmed, all-or-nothing import.
+    const nested = this.transactionDepth !== 0
+    this.connection.exec(nested ? 'SAVEPOINT coc_unit' : 'BEGIN IMMEDIATE')
+    this.transactionDepth++
     try {
       const value = action()
-      this.connection.exec('COMMIT')
+      this.connection.exec(nested ? 'RELEASE coc_unit' : 'COMMIT')
       return value
     } catch (error) {
-      this.connection.exec('ROLLBACK')
+      this.connection.exec(nested ? 'ROLLBACK TO coc_unit; RELEASE coc_unit' : 'ROLLBACK')
       throw error
+    } finally {
+      this.transactionDepth--
     }
   }
 

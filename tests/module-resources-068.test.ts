@@ -309,9 +309,9 @@ describe('resource wiring contracts', () => {
     // 0.7.0：从模组内嵌面板提升为左侧导航的一级页面
     expect(app).toContain("import { ResourcesPage } from './components/ResourcesPage'")
     expect(app).toContain('<ResourcesPage')
-    expect(app).toContain("type Page = 'records' | 'characters' | 'resources' | 'notes' | 'settings'")
-    // 顺序必须是 角色卡 → 资料汇总 → 闲记
-    expect(app).toContain("(['records', 'characters', 'resources', 'notes', 'settings'] as const)")
+    expect(app).toContain("type Page = 'records' | 'characters' | 'journal' | 'resources' | 'notes' | 'settings'")
+    // 1.2.0 增加独立档案，资料汇总仍位于角色卡和闲记之间。
+    expect(app).toContain("(['records', 'characters', 'journal', 'resources', 'notes', 'settings'] as const)")
   })
 
   it('feeds mindmap outlines into the module-wide search', () => {

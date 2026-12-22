@@ -142,14 +142,7 @@ export class CharacterFileService {
         selection.moduleId,
         selection.skillHeaderRow
       )
-      const target = this.repository.createCharacter({
-        edition: selection.edition,
-        moduleId: selection.moduleId,
-        name: imported.basic.name
-      })
-      imported.id = target.id
-      imported.createdAt = target.createdAt
-      created.push(this.repository.updateCharacter(target.id, imported))
+      created.push(this.repository.createCharacter({ draft: imported }))
       if (selection.mappingName?.trim()) {
         this.repository.saveImportMapping({
           name: selection.mappingName.trim(),

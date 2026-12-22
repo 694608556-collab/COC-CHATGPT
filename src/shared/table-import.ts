@@ -1,3 +1,4 @@
+import { parseSeaLogUrl } from './sea-source'
 import * as XLSX from 'xlsx'
 import { parseModulePlayStatus, type ModulePlayStatus, type ParticipantPair } from './types'
 
@@ -25,6 +26,7 @@ export const TABLE_TEMPLATE_HEADERS = [
 export const TABLE_EXPORT_ONLY_HEADERS = ['链接状态', '跑团日期', '最近抓取时间'] as const
 
 export interface TableImportRow {
+  rowNumber?: number
   sheet: string
   moduleName: string
   sessionName: string
@@ -40,6 +42,15 @@ export interface TableImportRow {
   fetchedAt?: string
 }
 
+export interface TableImportOutcome {
+  modules:number
+  records:number
+  updated:number
+  skipped:number
+  newModules:string[]
+  bySheet:Array<{sheet:string;records:number;updated:number;skipped:number}>
+  warnings:string[]
+}
 export interface ImportedParticipants {
   kps: string[]
   pairs: ParticipantPair[]
@@ -164,30 +175,88 @@ function participantsFromRow(values: RawCell[], columnMap: SheetColumnMap): Impo
 
 const validStatuses = new Set(['pending', 'valid', 'fetch_failed', 'manual'])
 
-function isNoteRow(values: RawCell[]): boolean {
-  const first = values.map((cell) => text(cell)).find(Boolean)
-  if (!first) return false
-  return /^#|^填写说明|^说明[：:]/.test(first)
+export interface TableSheetStats {
+  sheet: string
+  candidates: number
+  blanks: number
+  notes: number
+  beforeHeader: number
+  hasHeader: boolean
 }
 
-export function parseImportSheet(sheetName: string, rows: RawCell[][]): TableImportRow[] {
-  const headerIndex = findHeaderRow(rows)
-  if (headerIndex < 0) return []
-  const columnMap = mapColumns(rows[headerIndex] ?? [])
-  const result: TableImportRow[] = []
-  for (const values of rows.slice(headerIndex + 1)) {
-    if (isNoteRow(values)) break
+interface ImportSheetOptions {
+  date1904?: boolean
+  /** Zero-based physical offset of the first supplied row. */
+  firstRow?: number
+  stats?: TableSheetStats
+}
+
+// CSV strings never become serials. A numeric cell is a serial only in a real
+// workbook, and the two Excel calendars differ by 1462 days after 1900-02-28.
+function importDate(value: RawCell, date1904: boolean): string | undefined {
+  if (value == null || value === '') return ''
+  if (typeof value === 'number') {
+    const day = Math.floor(value)
+    if (!Number.isFinite(day) || day < 0 || day > 2958465 || (!date1904 && (day === 0 || day === 60)))
+      return undefined
+    const epoch = date1904 ? Date.UTC(1904, 0, 1) : Date.UTC(1899, 11, day < 60 ? 31 : 30)
+    const date = new Date(epoch + day * 86400000)
+    return date.getUTCFullYear() <= 9999 ? date.toISOString().slice(0, 10) : undefined
+  }
+  if (value instanceof Date) return Number.isFinite(value.getTime()) ? value.toISOString().slice(0, 10) : undefined
+  const source = text(value)
+  if (!source) return ''
+  const m = /^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$/.exec(source) ??
+    /^(\d{4})年(\d{1,2})月(\d{1,2})日$/.exec(source) ?? /^(\d{4})(\d{2})(\d{2})$/.exec(source)
+  if (!m) return undefined
+  const year = Number(m[1]), month = Number(m[2]), day = Number(m[3])
+  const check = new Date(Date.UTC(year, month - 1, day))
+  if (year < 1000 || check.getUTCFullYear() !== year || check.getUTCMonth() !== month - 1 || check.getUTCDate() !== day)
+    return undefined
+  return check.toISOString().slice(0, 10)
+}
+
+/** One logical row at a time. A built-in template note skips only its own row. */
+export function createImportSheetParser(sheetName: string, options: ImportSheetOptions = {}) {
+  let columnMap: SheetColumnMap | undefined
+  let nextIndex = 0
+  const stats = options.stats
+  return (values: RawCell[], index = nextIndex): TableImportRow | undefined => {
+    nextIndex = index + 1
+    const rowNumber = (options.firstRow ?? 0) + nextIndex
+    const first = values.findIndex((cell) => !!text(cell))
+    if (first < 0) {
+      if (stats) stats.blanks++
+      return undefined
+    }
+    if (first === 0 && templateNotes.includes(text(values[0]).replace(/^#\s*/, '')) &&
+        !values.some((cell, i) => i > 0 && !!text(cell))) {
+      if (stats) stats.notes++
+      return undefined
+    }
+    if (!columnMap) {
+      if (findHeaderRow([values]) === 0) {
+        columnMap = mapColumns(values)
+        if (stats) stats.hasHeader = true
+      } else if (stats) stats.beforeHeader++
+      return undefined
+    }
     const moduleName = columnMap.module >= 0 ? text(values[columnMap.module]) : ''
     const sessionName = columnMap.session >= 0 ? text(values[columnMap.session]) : ''
     const link = columnMap.link >= 0 ? text(values[columnMap.link]) : ''
-    if (!moduleName && !sessionName && !link) continue
+    if (!moduleName && !sessionName && !link)
+      throw new Error(sheetName + ' 第 ' + rowNumber + ' 行：无法识别模组、场次或链接，请核对列名。')
+    if (stats) stats.candidates++
     const participants = participantsFromRow(values, columnMap)
     const status = columnMap.status !== undefined ? text(values[columnMap.status]) : ''
     const playStatus =
       columnMap.playStatus !== undefined
         ? parseModulePlayStatus(text(values[columnMap.playStatus]))
         : undefined
-    const playDate = columnMap.playDate !== undefined ? text(values[columnMap.playDate]) : ''
+    const playDate = columnMap.playDate !== undefined
+      ? importDate(values[columnMap.playDate], !!options.date1904)
+      : ''
+    if (playDate === undefined) throw new Error(sheetName + ' 第 ' + rowNumber + ' 行：跑团日期无效，请填写真实日期，例如 2024-02-29。')
     const fetchedAt = columnMap.fetchedAt !== undefined ? text(values[columnMap.fetchedAt]) : ''
     const manualContent =
       columnMap.manualContent !== undefined
@@ -197,8 +266,9 @@ export function parseImportSheet(sheetName: string, rows: RawCell[][]): TableImp
             .map(([, column]) => String(values[column] ?? ''))
             .join('')
         : ''
-    result.push({
+    return {
       sheet: sheetName,
+      rowNumber,
       moduleName,
       sessionName,
       link,
@@ -209,24 +279,52 @@ export function parseImportSheet(sheetName: string, rows: RawCell[][]): TableImp
       ...(status && validStatuses.has(status) ? { status } : {}),
       ...(playDate ? { playDate } : {}),
       ...(fetchedAt && /^\d{4}-\d{2}-\d{2}T/.test(fetchedAt) ? { fetchedAt } : {})
-    })
+    }
+  }
+}
+
+export function parseImportSheet(sheetName: string, rows: RawCell[][], options: ImportSheetOptions = {}): TableImportRow[] {
+  const parse = createImportSheetParser(sheetName, options)
+  const result: TableImportRow[] = []
+  for (let i = 0; i < rows.length; i++) {
+    const row = parse(rows[i] ?? [], i)
+    if (row) result.push(row)
   }
   return result
 }
 
-export function parseImportWorkbook(workbook: XLSX.WorkBook): TableImportRow[] {
+export function parseImportWorkbook(workbook: XLSX.WorkBook, reports?: TableSheetStats[]): TableImportRow[] {
   return workbook.SheetNames.flatMap((name) => {
     const sheet = workbook.Sheets[name]
+    const stats = {sheet: name, candidates: 0, blanks: 0, notes: 0, beforeHeader: 0, hasHeader: false}
+    reports?.push(stats)
     if (!sheet) return []
-    const rows = XLSX.utils.sheet_to_json<RawCell[]>(sheet, { header: 1, defval: '', raw: true })
-    return parseImportSheet(name, rows)
+    const rows = XLSX.utils.sheet_to_json<RawCell[]>(sheet, { header: 1, defval: '', raw: true, blankrows: true })
+    return parseImportSheet(name, rows, {
+      date1904: !!workbook.Workbook?.WBProps?.date1904,
+      firstRow: XLSX.utils.decode_range(sheet['!ref'] ?? 'A1:A1').s.r,
+      stats
+    })
   })
 }
 
-export function validateTableImportRow(row: TableImportRow): string | undefined {
-  if (!row.moduleName) return '缺少模组名称'
-  if (!row.sessionName) return '缺少场次名'
-  if (!row.manualContent?.trim() && !/^https?:\/\//i.test(row.link)) return '缺少完整海豹链接'
+export function isDateOnlyRow(row: TableImportRow): boolean {
+  return !row.link && !row.manualContent?.trim() && !!row.playDate
+}
+
+export function validateTableImportRow(row: TableImportRow, allowDatePatch = false): string | undefined {
+  if (!row.moduleName.trim()) return '缺少模组名称'
+  if (!row.sessionName.trim()) return '缺少场次名'
+  if (row.playDate && importDate(row.playDate, false) !== row.playDate) return '跑团日期无效'
+  if (allowDatePatch && isDateOnlyRow(row)) return undefined
+  if (row.link || !row.manualContent?.trim()) {
+    if (!/^https?:\/\//i.test(row.link)) return '缺少完整海豹链接'
+    try {
+      parseSeaLogUrl(row.link)
+    } catch {
+      return '不支持的海豹链接或链接不完整'
+    }
+  }
   return undefined
 }
 

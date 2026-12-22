@@ -31,8 +31,9 @@ function cleanEnvironment(dataDirectory: string): Record<string, string> {
 
 async function launch(dataDirectory: string): Promise<ElectronApplication> {
   return electron.launch({
-    executablePath,
-    args: ['.', `--user-data-dir=${dataDirectory}`],
+    executablePath: process.env.COC_E2E_EXECUTABLE || executablePath,
+    args: [...(process.env.COC_E2E_EXECUTABLE ? [] : ['.']), `--user-data-dir=${dataDirectory}`,
+      ...(process.env.COC_E2E_NO_SANDBOX === '1' ? ['--no-sandbox'] : [])],
     cwd: projectRoot,
     env: cleanEnvironment(dataDirectory)
   })

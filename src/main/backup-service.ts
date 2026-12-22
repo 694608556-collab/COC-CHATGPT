@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { ZipArchive } from 'archiver'
@@ -8,6 +8,9 @@ import { AppError } from '../shared/errors'
 import { isPathInside, nextAvailableName, sanitizeWindowsName } from '../shared/safe-path'
 import type { AppSnapshot, ArchiveEntry, NoteRecord } from '../shared/types'
 import type { AppRepository } from './repository'
+import { RecordCache } from './record-cache'
+import { RestoreUndo } from './restore-undo'
+import { backupPayload, writeBackupFile } from './backup-json'
 
 export interface BackupManifestEntry {
   archivePath: string
@@ -90,16 +93,97 @@ function safeZipPath(value: string): boolean {
   return Boolean(value) && !path.isAbsolute(value) && !value.split(/[\\/]/).includes('..')
 }
 
+/** The database has its own transaction. Each file is prepared beside its destination,
+ * published exclusively, and kept on this operation's rollback list until SQL commits. */
+class RestoreFiles {
+  private readonly files: { target: string; temporary: string; bytes: Buffer }[] = []
+  private readonly existing = new Map<string, string[]>()
+  private readonly directories = new Set<string>()
+
+  constructor(private readonly undo: RestoreUndo) {}
+
+  private checkDirectory(directory: string): void {
+    if (this.directories.has(directory)) return
+    const parent = path.dirname(directory)
+    if (parent !== directory) this.checkDirectory(parent)
+    const item = fs.lstatSync(directory, { throwIfNoEntry: false })
+    if (item && (!item.isDirectory() || item.isSymbolicLink()))
+      throw new Error('附件目录被其他文件或链接占用。')
+    this.directories.add(directory)
+  }
+
+  plan(directory: string, name: string, bytes: Buffer): string {
+    this.checkDirectory(directory)
+    const key = directory.toLocaleLowerCase()
+    let taken = this.existing.get(key)
+    if (!taken) {
+      taken = fs.existsSync(directory) ? fs.readdirSync(directory) : []
+      this.existing.set(key, taken)
+    }
+    const ext = path.extname(name)
+    if (ext && sanitizeWindowsName(ext) !== ext)
+      throw new Error('附件扩展名无效。')
+    const filename = nextAvailableName(taken, sanitizeWindowsName(path.basename(name, ext)) + ext)
+    taken.push(filename)
+    const target = path.join(directory, filename)
+    const temporary = path.join(directory, '.coc-restore-' + randomUUID() + '.tmp')
+    this.files.push({ target, temporary, bytes })
+    return target
+  }
+
+  publish(): void {
+    // Validate every parent before staging; never recursively remove a directory.
+    for (const directory of this.directories) {
+      const item = fs.lstatSync(directory, { throwIfNoEntry: false })
+      if (!item) {
+        fs.mkdirSync(directory)
+        this.undo.trackDirectory(directory)
+      } else if (!item.isDirectory() || item.isSymbolicLink()) {
+        throw new Error('附件目录已变化，请重新选择。')
+      }
+    }
+    const copies = []
+    for (const { temporary, target, bytes } of this.files) {
+      const tag = randomBytes(32)
+      const fd = fs.openSync(temporary, 'wx')
+      try {
+        fs.writeFileSync(fd, bytes)
+        fs.writeFileSync(fd, tag)
+        fs.fsyncSync(fd)
+      } catch (error) {
+        fs.closeSync(fd)
+        fs.unlinkSync(temporary)
+        throw error
+      }
+      fs.closeSync(fd)
+      copies.push({ temporary, target, slot: this.undo.planCopy(temporary, target, bytes, tag) })
+    }
+    this.undo.flush()
+    for (const { temporary, target, slot } of copies) {
+      // A file can appear after preflight. rename() would replace it on some platforms.
+      fs.copyFileSync(temporary, target, fs.constants.COPYFILE_EXCL)
+      this.undo.sealCopy(slot)
+      fs.unlinkSync(temporary)
+    }
+    this.undo.flush()
+  }
+}
+
 export class BackupService {
   private readonly pending = new Map<string, PendingRestore>()
   private automaticTimer: NodeJS.Timeout | undefined
-  private automaticBackupRunning = false
+  private idlePending = false
+  private automaticBackupRunning?: Promise<BackupResult>
+  private automaticBackupQueued = false
 
   constructor(
     private readonly repository: AppRepository,
     private readonly dataDirectory: string,
-    private readonly cacheDirectory: string
-  ) {}
+    private readonly cacheDirectory: string,
+    private readonly writeAutomatic?: (target: string) => Promise<BackupResult>
+  ) {
+    RestoreUndo.recover(repository, dataDirectory)
+  }
 
   startAutomaticBackups(): void {
     this.stopAutomaticBackups()
@@ -118,6 +202,7 @@ export class BackupService {
   }
 
   stopAutomaticBackups(): void {
+    this.idlePending = false
     if (this.automaticTimer) clearTimeout(this.automaticTimer)
     this.automaticTimer = undefined
   }
@@ -130,25 +215,56 @@ export class BackupService {
     }
     if (settings.interval !== 'idle') return
     if (this.automaticTimer) clearTimeout(this.automaticTimer)
+    this.idlePending = true
     this.automaticTimer = setTimeout(() => {
+      this.idlePending = false
       this.automaticTimer = undefined
       void this.createAutomaticBackup().catch(() => undefined)
     }, delayMs)
     this.automaticTimer.unref()
   }
 
+  /** Concurrent edits during a long write must make it into a subsequent backup. */
   async createAutomaticBackup(): Promise<BackupResult | undefined> {
-    const settings = this.repository.getSettings().autoBackup
-    if (!settings.enabled || this.automaticBackupRunning) return undefined
-    this.automaticBackupRunning = true
-    try {
-      const destination = path.join(this.dataDirectory, 'auto-backups')
-      const result = await this.createBackup(false, destination)
-      this.pruneAutomaticBackups(settings.retention)
-      return result
-    } finally {
-      this.automaticBackupRunning = false
+    if (!this.repository.getSettings().autoBackup.enabled) return undefined
+    if (this.automaticBackupRunning) {
+      this.automaticBackupQueued = true
+      return this.automaticBackupRunning
     }
+    const run = async (): Promise<BackupResult> => {
+      const destination = path.join(this.dataDirectory, 'auto-backups')
+      fs.mkdirSync(destination, { recursive: true })
+      let result: BackupResult
+      do {
+        this.automaticBackupQueued = false
+        result = await (this.writeAutomatic
+          ? this.writeAutomatic(this.nextFile(destination, `coc-backup-${timestamp()}.json`))
+          : this.createBackup(false, destination))
+        const settings = this.repository.getSettings().autoBackup
+        this.pruneAutomaticBackups(settings.retention)
+        if (!settings.enabled) break
+      } while (this.automaticBackupQueued)
+      return result
+    }
+    this.automaticBackupRunning = run()
+    try {
+      return await this.automaticBackupRunning
+    } finally {
+      this.automaticBackupRunning = undefined
+    }
+  }
+
+  /** Flush the last edit on quit, without firing periodic timers early.
+   * createAutomaticBackup coalesces edits made while a previous snapshot is writing. */
+  finishAutomaticBackups(): Promise<BackupResult | undefined> | undefined {
+    const flush = this.idlePending
+    this.stopAutomaticBackups()
+    return flush ? this.createAutomaticBackup() : this.automaticBackupRunning
+  }
+
+  /** Wait for the atomic file rename before the main process exits. */
+  pendingAutomaticBackup(): Promise<BackupResult> | undefined {
+    return this.automaticBackupRunning
   }
 
   async createBackup(
@@ -159,18 +275,9 @@ export class BackupService {
     const payload = this.createPayload(includeArchives)
     const extension = includeArchives ? 'zip' : 'json'
     const destination = this.nextFile(destinationDirectory, `coc-backup-${timestamp()}.${extension}`)
-    const temporary = `${destination}.${process.pid}.tmp`
-    try {
-      if (!includeArchives) fs.writeFileSync(temporary, JSON.stringify(payload, null, 2), 'utf8')
-      else await this.writeZip(temporary, payload)
-      const size = fs.statSync(temporary).size
-      if (!size) throw new Error('备份文件为空')
-      fs.renameSync(temporary, destination)
-      return { path: destination, format: includeArchives ? 'zip' : 'json', size }
-    } catch (error) {
-      if (fs.existsSync(temporary)) fs.unlinkSync(temporary)
-      throw new AppError('BACKUP_FAILED', 'BACKUP', '备份生成失败。', true, error)
-    }
+    return writeBackupFile(destination, payload, includeArchives
+      ? (temporary) => this.writeZip(temporary, payload)
+      : undefined)
   }
 
   async previewBackup(filePath: string): Promise<BackupPreview> {
@@ -210,7 +317,12 @@ export class BackupService {
     const targetArchive = path.resolve(
       options.archiveDirectory ?? this.repository.getSettings().archiveDirectory
     )
-    const currentSafety = this.createSafetyBackup()
+    const previous = this.createPayload(false)
+    const currentSafety = this.createSafetyBackup(previous)
+    const undo = new RestoreUndo(this.repository, [targetArchive, path.resolve(this.dataDirectory, 'notes')])
+    const files = new RestoreFiles(undo)
+    let submitted: string | undefined
+    const pending: { cache: RecordCache; record: AppSnapshot['records'][number] }[] = []
     try {
       const snapshot = structuredClone(prepared.payload) as AppSnapshot
       if (!prepared.payload.messageContent) {
@@ -218,22 +330,45 @@ export class BackupService {
           ...record, rawContent: undefined, fetchedAt: undefined, cacheSourceUrl: undefined
         }))
       }
-      snapshot.archiveEntries = this.restoreArchives(prepared.payload, prepared.archiveFiles, targetArchive)
-      this.restoreNoteImages(prepared.archiveFiles)
+      snapshot.archiveEntries = this.restoreArchives(prepared.payload, prepared.archiveFiles, targetArchive, files)
+      this.restoreNoteImages(snapshot.notes ?? [], prepared, files)
+      const prior = new Map(previous.records.map((record) => [record.id, record]))
+      const cacheDigests = new Map<string, string>()
+      for (const record of snapshot.records) {
+        const cache = new RecordCache(this.cacheDirectory, this.repository)
+        const digest = cache.stageRestore(prior.get(record.id), record)
+        if (digest) {
+          pending.push({ cache, record })
+          cacheDigests.set(record.id, digest)
+        }
+      }
+      files.publish()
+      submitted = undo.operation
       this.repository.replaceFromBackup(snapshot, {
         restoreSettings: options.restoreSettings,
-        archiveDirectory: targetArchive
+        archiveDirectory: targetArchive,
+        cacheDigests,
+        restoreOperation: submitted
       })
-      this.pending.delete(token)
     } catch (error) {
-      throw new AppError(
-        'RESTORE_FAILED',
-        'BACKUP',
-        `恢复失败；当前数据安全副本位于：${currentSafety}`,
-        false,
-        error
-      )
+      // Even if the caller observes an exception after COMMIT, never delete
+      // committed attachments. If SQLite is unreachable defer cleanup to startup.
+      if (!submitted || this.repository.pendingRestoreFiles().some(row => row.operation === submitted)) {
+        for (const job of pending) job.cache.discard()
+        const cleaned = undo.rollback()
+        throw new AppError(
+          'RESTORE_FAILED',
+          'BACKUP',
+          `恢复失败。${cleaned ? '' : '部分新附件已变化或被占用，请核对归档目录。'}安全副本位于 ${currentSafety}`,
+          false,
+          error
+        )
+      }
     }
+    this.pending.delete(token)
+    // The DB and repair queue are durable. A locked destination can be
+    // retried at startup and must not roll back the restored attachments.
+    for (const job of pending) job.cache.publish(job.record)
   }
 
   cacheStats(): { bytes: number; files: number } {
@@ -270,26 +405,12 @@ export class BackupService {
 
   private createPayload(includeArchives: boolean): BackupPayload {
     const snapshot = this.repository.snapshot()
-    const root = path.resolve(snapshot.settings.archiveDirectory)
-    const archiveEntries = snapshot.archiveEntries.map((entry) => {
-      const relative = isPathInside(root, path.resolve(entry.path)) ? path.relative(root, entry.path) : ''
-      return { ...entry, path: relative, exists: includeArchives && entry.exists && Boolean(relative) }
-    })
-    return {
-      schemaVersion: 2,
-      exportedAt: new Date().toISOString(),
-      modules: snapshot.modules,
-      messageContent: 'normalized-v1',
-      records: snapshot.records,
-      resources: snapshot.resources,
-      characters: snapshot.characters,
-      settings: snapshot.settings,
-      importMappings: snapshot.importMappings,
-      archiveEntries,
-      notes: snapshot.notes,
-      manifest: includeArchives ? this.manifestFor(root, snapshot.archiveEntries) : undefined,
-      noteImages: includeArchives ? this.noteImageManifest(snapshot.notes) : undefined
+    const payload = backupPayload(snapshot, includeArchives)
+    if (includeArchives) {
+      payload.manifest = this.manifestFor(path.resolve(snapshot.settings.archiveDirectory), snapshot.archiveEntries)
+      payload.noteImages = this.noteImageManifest(snapshot.notes)
     }
+    return payload
   }
 
   private manifestFor(root: string, entries: ArchiveEntry[]): BackupManifestEntry[] {
@@ -379,39 +500,67 @@ export class BackupService {
   private restoreArchives(
     payload: BackupPayload,
     files: Map<string, Buffer>,
-    target: string
+    target: string,
+    plan: RestoreFiles
   ): ArchiveEntry[] {
-    fs.mkdirSync(target, { recursive: true })
     const manifest = new Map((payload.manifest ?? []).map((item) => [item.archivePath, item]))
     return payload.archiveEntries.map((entry) => {
       const manifestItem = manifest.get(entry.path)
       const bytes = manifestItem ? files.get(manifestItem.zipPath) : undefined
-      if (!manifestItem || !bytes || !safeZipPath(entry.path) || sha256(bytes) !== manifestItem.hash) {
+      if (!manifestItem || !safeZipPath(entry.path)) {
         return { ...entry, path: entry.path, exists: false }
       }
+      if (!bytes || bytes.length !== manifestItem.size || sha256(bytes) !== manifestItem.hash)
+        throw new Error('备份包含缺失或校验失败的归档附件。')
       const requested = path.resolve(target, entry.path)
-      if (!isPathInside(target, requested)) return { ...entry, exists: false }
-      fs.mkdirSync(path.dirname(requested), { recursive: true })
-      const destination = this.nextFile(path.dirname(requested), path.basename(requested))
-      fs.writeFileSync(destination, bytes)
-      return { ...entry, path: destination, size: bytes.length, hash: sha256(bytes), exists: true }
+      if (requested === target || !isPathInside(target, requested)) return { ...entry, exists: false }
+      const destination = plan.plan(path.dirname(requested), path.basename(requested), bytes)
+      return { ...entry, path: destination, size: bytes.length, hash: manifestItem.hash, exists: true }
     })
   }
 
-  private restoreNoteImages(files: Map<string, Buffer>): void {
+  private restoreNoteImages(notes: NoteRecord[], prepared: PendingRestore, plan: RestoreFiles): void {
     const directory = path.join(this.dataDirectory, 'notes')
-    fs.mkdirSync(directory, { recursive: true })
-    for (const [zipPath, bytes] of files) {
-      if (!zipPath.startsWith('notes/') || !safeZipPath(zipPath)) continue
-      fs.writeFileSync(path.join(directory, path.basename(zipPath)), bytes)
+    const manifest = new Map((prepared.payload.noteImages ?? []).map((item) => [item.zipPath, item]))
+    const mapped = new Map<string, string>()
+    for (const note of notes) {
+      for (const image of note.images ?? []) {
+        const zipPath = image.path.replaceAll('\\', '/')
+        if (!zipPath.startsWith('notes/') || !safeZipPath(zipPath)) continue
+        const bytes = prepared.archiveFiles.get(zipPath)
+        const item = manifest.get(zipPath)
+        if (item && (!bytes || item.size !== bytes.length || item.hash !== sha256(bytes)))
+          throw new Error('备份包含缺失或校验失败的闲记图片。')
+        if (!bytes) continue
+        let saved = mapped.get(zipPath)
+        if (!saved) {
+          saved = plan.plan(directory, path.basename(zipPath), bytes)
+          mapped.set(zipPath, saved)
+        }
+        image.path = 'notes/' + path.basename(saved)
+      }
     }
   }
 
-  private createSafetyBackup(): string {
+  /** Use the normal restore format and re-read the exact old body before replacing it.
+   * Keep this copy outside automatic backup rotation. */
+  async preserveBeforeRefresh(record: AppSnapshot['records'][number]): Promise<string> {
+    if (!record.rawContent) throw new AppError('LOG_NO_BODY', 'BACKUP', '请先恢复磁盘正文。')
+    const result = await this.createBackup(false, path.join(this.dataDirectory, 'safety-backups'))
+    const { payload } = this.readJson(result.path)
+    this.validatePayload(payload)
+    const prior = payload.records.find((item) => item.id === record.id)
+    if (!prior || prior.updatedAt !== record.updatedAt ||
+        JSON.stringify(prior.rawContent) !== JSON.stringify(record.rawContent))
+      throw new AppError('LOG_BACKUP_CHANGED', 'BACKUP', '备份与原来的正文不一致。')
+    return result.path
+  }
+
+  createSafetyBackup(payload = this.createPayload(false)): string {
     const directory = path.join(this.dataDirectory, 'safety-backups')
     fs.mkdirSync(directory, { recursive: true })
     const destination = this.nextFile(directory, `before-restore-${timestamp()}.json`)
-    fs.writeFileSync(destination, JSON.stringify(this.createPayload(false), null, 2), 'utf8')
+    fs.writeFileSync(destination, JSON.stringify(payload, null, 2), 'utf8')
     return destination
   }
 

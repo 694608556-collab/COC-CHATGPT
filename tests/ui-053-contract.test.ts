@@ -37,7 +37,8 @@ describe('0.5.3 recovered UI contract', () => {
     expect(app).not.toContain('character-carousel')
     expect(app).not.toContain('characterScroller')
     expect(app).toContain('className="character-grid"')
-    expect(app).toContain('character-card-actions')
+    expect(app).toContain('className="character-skills"')
+    expect(app).not.toContain('character-card-actions')
   })
 
   it('puts the edition badge inside the card head', () => {

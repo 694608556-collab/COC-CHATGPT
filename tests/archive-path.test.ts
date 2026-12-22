@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ArchivePathService, ensureWritableDirectory, inspectArchiveDirectory } from '../src/main/archive-path'
 import { AppError } from '../src/shared/errors'
 
@@ -42,6 +42,35 @@ describe('archive directory diagnostics', () => {
     roots.push(root)
     expect(inspectArchiveDirectory(root)).toEqual({ ok: true })
     expect(() => ensureWritableDirectory(root)).not.toThrow()
+  })
+
+  it('leaves a pre-existing probe name intact and cleans up only its own files', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'coc-arch-existing-'))
+    roots.push(root)
+    const existing = '.coc-write-test-' + process.pid
+    fs.writeFileSync(path.join(root, existing), 'keep', { flag: 'wx' })
+    expect(inspectArchiveDirectory(root)).toEqual({ ok: true })
+    ensureWritableDirectory(root)
+    expect(fs.readdirSync(root)).toEqual([existing])
+    expect(fs.readFileSync(path.join(root, existing), 'utf8')).toBe('keep')
+  })
+
+  it('handles a transient probe file lock but still rejects a failed cleanup', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'coc-arch-lock-'))
+    roots.push(root)
+    const busy = () => {
+      throw Object.assign(new Error('busy'), { code: 'EBUSY' })
+    }
+    const unlink = vi.spyOn(fs, 'unlinkSync').mockImplementationOnce(busy)
+    try {
+      ensureWritableDirectory(root)
+      expect(fs.readdirSync(root)).toEqual([])
+      unlink.mockImplementation(busy)
+      expect(inspectArchiveDirectory(root)).toEqual({ ok: false, reason: 'EBUSY' })
+      expect(() => ensureWritableDirectory(root)).toThrow(AppError)
+    } finally {
+      unlink.mockRestore()
+    }
   })
 
   it('surfaces an unwritable directory as an AppError with the real path', () => {

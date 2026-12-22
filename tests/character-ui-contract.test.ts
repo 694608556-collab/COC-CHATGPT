@@ -44,12 +44,35 @@ describe('character card UI contract', () => {
     expect(head).not.toContain('requestDeleteCharacter')
   })
 
-  it('moves the card delete button to the bottom-right action row', () => {
-    expect(source).toContain('character-card-actions')
-    const start = source.indexOf('character-card-actions')
-    const actions = source.slice(start, source.indexOf('</article>', start))
-    expect(actions).toContain('requestDeleteCharacter(character)')
-    expect(styles).toContain('justify-content: flex-end')
+  it('offers deletion only for an existing card, before the footer spacer, using its opening version', () => {
+    const start = source.indexOf('className="character-card"')
+    const card = source.slice(start, source.indexOf('</article>', start))
+    expect(card).not.toContain('requestDeleteCharacter')
+    expect(card).not.toContain('module-remove')
+    expect(card).toContain('className="character-skills"')
+    const footer = editor.slice(editor.indexOf('<footer className="modal-actions">'))
+    expect(footer).toMatch(/onDelete &&[\s\S]*className="danger-link"[\s\S]*删除角色卡[\s\S]*className="spacer"/)
+    expect(source.match(/requestDeleteCharacter\(/g)).toHaveLength(1)
+    expect(source).toContain('window.coc.characters.delete(character.id, character.updatedAt)')
+    expect(source).toContain('onDelete={editingCard.isNew ? undefined')
+    expect(styles).toContain('.modal-actions .danger-link')
+  })
+
+  it('keeps the card clickable and puts the single career shortcut immediately before the image action', () => {
+    const start = source.indexOf('className="character-card"')
+    const card = source.slice(start, source.indexOf('</article>', start))
+    const headingStart = card.indexOf('className="character-card-heading"')
+    const heading = card.slice(headingStart, card.indexOf('</div>', headingStart))
+    expect(heading).toContain('className="character-card-main"')
+    expect(heading).toContain('<strong>{character.basic.name')
+    expect(heading).toContain('setEditingCard({ base: character, isNew: false })')
+    expect(card).not.toContain('openJournal(')
+    expect(card).not.toContain('调查员生涯')
+    expect(editor.match(/调查员生涯/g)).toHaveLength(1)
+    const controls = editor.slice(editor.indexOf('className="character-edition-row"'), editor.indexOf('className="segmented"'))
+    expect(controls).toMatch(/onOpenCareer &&[\s\S]*调查员生涯[\s\S]*生成长图/)
+    expect(source).toContain('onOpenCareer={editingCard.isNew ? undefined')
+    expect(source).toContain('openJournal(editingCard.base.id)')
   })
 
   it('shows Chinese attribute labels and drops the skill point summary line', () => {

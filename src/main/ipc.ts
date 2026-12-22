@@ -1,3 +1,4 @@
+import { archiveImage } from './image-archive'
 import { previewCoc7Import } from '../shared/coc7-import'
 import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
 import fs from 'node:fs'
@@ -8,7 +9,7 @@ import { AppError, serializeError } from '../shared/errors'
 import { outlineToMarkdown, pageToSvg, parseEmmx } from '../shared/emmx'
 import { htmlMindmapOutline, parseMindmapHtml } from '../shared/mindmap-html'
 import { sanitizeWindowsName } from '../shared/safe-path'
-import { ArchivePathService, inspectArchiveDirectory } from './archive-path'
+import { ArchivePathService, combinedDirectory, inspectArchiveDirectory } from './archive-path'
 import type { AppRepository } from './repository'
 import type { SeaLogService } from './sea-log-service'
 import type { FileService } from './file-service'
@@ -72,7 +73,7 @@ const logAction = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('delete'), id: z.string().min(1) }).strict(),
   z.object({ kind: z.literal('undelete'), id: z.string().min(1) }).strict(),
   z.object({ kind: z.literal('restore') }).strict(),
-  z.object({ kind: z.literal('parse'), format: manualFormat, ids: z.array(id).min(1) }).strict()
+  z.object({ kind: z.literal('parse'), format: manualFormat, ids: z.array(id).min(1), names: z.array(z.string()).optional() }).strict()
 ])
 const recordInput = z.object({
   moduleId: id,
@@ -80,17 +81,25 @@ const recordInput = z.object({
   link: optionalText,
   manualContent: z.string().optional(),
   manualFormat: manualFormat.optional(),
+  manualNames: z.array(z.string()).optional(),
   playDate: z.string().max(20).optional(),
   sequenceNo: z.number().int().min(1).max(9999).optional(),
   status: recordStatus.optional(),
   fetchedAt: z.string().max(40).optional()
 })
+const tableRows = z.array(z.object({
+  sheet:z.string(),rowNumber:z.number().int().positive().optional(),
+  moduleName:moduleInput.shape.name,sessionName:text,link:text,
+  manualContent:recordInput.shape.manualContent,playDate:recordInput.shape.playDate,
+  playStatus:modulePlayStatus.optional(),kps:moduleInput.shape.kps.unwrap(),pairs:moduleInput.shape.pairs.unwrap()
+})).min(1)
 const recordPatch = z.object({
   expectedUpdatedAt: z.string().optional(),
   name: optionalText,
   link: optionalText,
   manualContent: z.string().optional(),
   manualFormat: manualFormat.optional(),
+  manualNames: z.array(z.string()).optional(),
   playDate: z.string().max(20).optional(),
   dateSource: z.enum(['parsed', 'manual', 'none']).optional(),
   status: recordStatus.optional(),
@@ -103,6 +112,7 @@ const settingsPatch = z.object({
     .object({
       hideEmpty: z.boolean(),
       hideSystem: z.boolean(),
+      simplifyRolls: z.boolean(),
       hideStickers: z.boolean(),
       mergeConsecutive: z.boolean(),
       hideDiceCommands: z.boolean(),
@@ -130,7 +140,7 @@ const characterData = z
   .object({
     id,
     moduleId: id.optional(),
-    moduleIds: z.array(id).max(100),
+    moduleIds: z.array(id),
     edition,
     basic: z.object({
       name: text,
@@ -175,9 +185,9 @@ const characterData = z
       })
     ),
     weapons: z.array(z.record(z.string(), z.union([z.string(), z.number()]))),
-    items: z.array(text),
-    background: z.record(z.string(), text),
-    story: text,
+    items: z.array(z.string()),
+    background: z.record(z.string(), z.string()),
+    story: z.string(),
     createdAt: text,
     updatedAt: text
   })
@@ -193,6 +203,7 @@ const characterData = z
 const FIELD_LABELS: Record<string, string> = {
   id: '资料 ID',
   moduleId: '归属模组',
+  moduleIds: '归属模组',
   title: '标题',
   name: '名称',
   path: '文件路径',
@@ -324,7 +335,9 @@ function register<TInput, TOutput>(
     try {
       const input = schema.parse(rawInput)
       const value = await action(input)
-      notifySuccessfulChannel?.(channel)
+      // A rejected check is deliberately read-only; it must not rotate a good backup.
+      if(channel!=='records:probe' || (value as {status?:string})?.status==='valid')
+        notifySuccessfulChannel?.(channel)
       return { ok: true, value }
     } catch (error) {
       const normalized =
@@ -338,11 +351,13 @@ function register<TInput, TOutput>(
 
 const empty = z.object({}).strict()
 const automaticBackupChannels = new Set([
+  'app:merge-archive',
   'modules:create',
   'modules:update',
   'modules:delete',
   'modules:move',
   'records:create',
+  'records:commit-table',
   'records:update',
   'records:edit-message',
   'records:organize',
@@ -370,6 +385,7 @@ const automaticBackupChannels = new Set([
   'files:batch-export',
   'files:export-combined',
   'files:export-table',
+  'files:save-image',
   'files:export-character',
   'files:save-character-template',
   'files:commit-character-import',
@@ -400,7 +416,28 @@ export function registerIpc(
     if (automaticBackupChannels.has(channel)) backupService.queueAutomaticBackup()
   }
 
+  register('app:merge-archive',z.object({payload:z.unknown(),selected:z.array(z.string()),expected:z.string()}).strict(),({payload,selected,expected})=>{
+    backupService.createSafetyBackup()
+    repository.mergeArchive(payload,selected,expected)
+  })
+  register('app:save-archive',z.object({json:z.string()}).strict(),async({json})=>{
+    const chosen=await dialog.showSaveDialog({title:'导出合并文件',defaultPath:'跑团档案-'+Date.now()+'.json',filters:[{name:'跑团档案',extensions:['json']}]})
+    if(chosen.canceled||!chosen.filePath)return false
+    if(path.extname(chosen.filePath).toLowerCase()!=='.json')throw new Error('请选择 JSON 文件。')
+    const file=chosen.filePath
+    const fd=fs.openSync(file,'wx')
+    try { fs.writeFileSync(fd,json,'utf8');fs.fsyncSync(fd) }catch(error){fs.closeSync(fd);fs.unlinkSync(file);throw error}
+    fs.closeSync(fd)
+    if(fs.readFileSync(file,'utf8')!==json)throw new Error('导出回读失败。')
+    return true
+  })
   register('app:snapshot', empty, () => repository.snapshot())
+  register('app:workspace-view', z.object({ previous: id.optional() }).strict(),
+    ({ previous }) => {
+      const update=repository.workspaceView(previous)
+      if (!previous && seaLogService?.pendingCacheFailures) update.pendingCacheFailures=seaLogService.pendingCacheFailures
+      return update
+    })
   register('app:version', empty, () => app.getVersion())
 
   register('modules:create', moduleInput, (input) => repository.createModule(input))
@@ -436,10 +473,17 @@ export function registerIpc(
     ({ id: recordId, messageId, text, speaker, expectedUpdatedAt }) =>
       repository.editMessage(recordId, messageId, text, speaker, expectedUpdatedAt)
   )
+  register('records:preview-table', z.object({rows:tableRows}), ({rows}) => repository.tables.preview(rows))
+  register('records:commit-table', z.object({rows:tableRows,token:id}), ({rows,token}) => repository.tables.commit(rows,token))
   register('records:create', recordInput, (input) => repository.createRecord(input))
-  register('records:update', z.object({ id, patch: recordPatch }), ({ id: recordId, patch }) =>
-    repository.updateRecord(recordId, patch)
-  )
+  register('records:update', z.object({ id, patch: recordPatch }), async ({ id: recordId, patch }) => {
+    if(patch.link && !patch.manualContent?.trim()) {
+      const existing=repository.findRecord(recordId)
+      if(existing.sourceType==='online' && existing.rawContent?.messages.length && patch.link!==existing.link)
+        return seaLogService.changeSource(recordId,patch)
+    }
+    return repository.updateRecord(recordId, patch)
+  })
   register('records:delete', z.object({ id }), ({ id: recordId }) => repository.deleteRecord(recordId))
   register(
     'records:move',
@@ -451,7 +495,23 @@ export function registerIpc(
     z.object({ moduleId: id, link: text, excludingId: id.optional() }),
     ({ moduleId, link, excludingId }) => repository.findDuplicateLink(moduleId, link, excludingId)
   )
-  register('records:probe', z.object({ id }), ({ id: recordId }) => seaLogService.probe(recordId))
+  const pendingChecks = new Map<string, Set<AbortController>>()
+  register('records:probe', z.object({ id, batchId:id.optional() }), async ({ id: recordId, batchId }) => {
+    if (!batchId) return seaLogService.probe(recordId)
+    const group = pendingChecks.get(batchId) ?? new Set<AbortController>()
+    const request = new AbortController()
+    group.add(request)
+    pendingChecks.set(batchId, group)
+    try {
+      return await seaLogService.probe(recordId, 15_000, undefined, request.signal)
+    } finally {
+      group.delete(request)
+      if (!group.size) pendingChecks.delete(batchId)
+    }
+  })
+  register('records:cancelProbes', z.object({ batchId: id }), ({ batchId }) => {
+    for (const pending of pendingChecks.get(batchId) ?? []) pending.abort()
+  })
   register('records:reset-probe', z.object({ id }), ({ id: recordId }) =>
     repository.resetRecordProbeState(recordId)
   )
@@ -461,19 +521,25 @@ export function registerIpc(
 
   register(
     'characters:create',
-    z.object({
-      edition,
-      moduleId: id.optional(),
-      moduleIds: z.array(id).max(100).optional(),
-      name: optionalText
-    }),
+    z.union([
+      z.object({ draft: characterData }).strict(),
+      z.object({
+        edition,
+        moduleId: id.optional(),
+        moduleIds: z.array(id).optional(),
+        name: optionalText
+      }).strict()
+    ]),
     (input) => repository.createCharacter(input)
   )
   register('characters:save-imported', z.object({ data: characterData }), ({ data }) =>
     repository.saveImportedCharacter(data)
   )
-  register('characters:update', z.object({ id, data: characterData }), ({ id: characterId, data }) =>
-    repository.updateCharacter(characterId, data)
+  register(
+    'characters:update',
+    z.object({ id, data: characterData, expectedUpdatedAt: z.string().min(1).optional() }).strict(),
+    ({ id: characterId, data, expectedUpdatedAt }) =>
+      repository.updateCharacter(characterId, data, expectedUpdatedAt)
   )
   register('characters:convert', z.object({ id, edition }), ({ id: characterId, edition: target }) =>
     repository.convertCharacter(characterId, target)
@@ -488,8 +554,10 @@ export function registerIpc(
     ({ id: characterId, moduleId, oldModulePolicy }) =>
       repository.moveCharacter(characterId, moduleId, oldModulePolicy)
   )
-  register('characters:delete', z.object({ id }), ({ id: characterId }) =>
-    repository.deleteCharacter(characterId)
+  register(
+    'characters:delete',
+    z.object({ id, expectedUpdatedAt: z.string().min(1) }).strict(),
+    ({ id: characterId, expectedUpdatedAt }) => repository.deleteCharacter(characterId, expectedUpdatedAt)
   )
 
   register('notes:create', noteInput, (input) => repository.createNote(input))
@@ -545,26 +613,31 @@ export function registerIpc(
 
   register(
     'files:export-record',
-    z.object({ id, format: z.enum(['raw', 'doc', 'dialogue-doc', 'docx', 'txt', 'pdf']) }),
-    ({ id: recordId, format }) => fileService.exportRecord(recordId, format)
+    z.object({ id, filters: settingsPatch.shape.filterPreset, format: z.enum(['raw', 'doc', 'dialogue-doc', 'docx', 'txt', 'pdf']) }),
+    ({ id: recordId, format, filters }) => fileService.exportRecord(recordId, format, filters)
   )
   register(
     'files:batch-export',
     z.object({
       ids: z.array(id).min(1).max(10_000),
-      format: z.enum(['raw', 'doc', 'dialogue-doc', 'docx', 'txt', 'pdf'])
+      filters: settingsPatch.shape.filterPreset, format: z.enum(['raw', 'doc', 'dialogue-doc', 'docx', 'txt', 'pdf'])
     }),
-    ({ ids, format }) => fileService.batchExport(ids, format)
+    ({ ids, format, filters }) => fileService.batchExport(ids, format, filters)
   )
   register(
     'files:export-combined',
-    z.object({ ids: z.array(id).min(1).max(10_000), format: z.enum(['txt', 'docx', 'pdf']) }),
-    ({ ids, format }) => fileService.exportCombined(ids, format)
+    z.object({ ids: z.array(id).min(1).max(10_000), filters: settingsPatch.shape.filterPreset, format: z.enum(['txt', 'docx', 'pdf']) }),
+    ({ ids, format, filters }) => fileService.exportCombined(ids, format, filters)
   )
   register(
     'files:export-table',
     z.object({ ids: z.array(id).max(100_000).optional(), format: z.enum(['csv', 'xlsx']) }),
     ({ ids, format }) => tableExportService.export(format, ids)
+  )
+  register(
+    'files:save-image',
+    z.object({ title: z.string(), bytes: z.instanceof(Uint8Array), characterId: id.optional() }).strict(),
+    ({ title, bytes, characterId }) => archiveImage(repository, title, bytes, characterId)
   )
   register(
     'files:export-character',
@@ -647,9 +720,10 @@ export function registerIpc(
   })
   register(
     'files:open-directory',
-    z.object({ kind: z.enum(['archive', 'data', 'logs', 'module']), moduleId: id.optional() }),
+    z.object({ kind: z.enum(['archive', 'data', 'logs', 'module', 'combined']), moduleId: id.optional() }),
     async ({ kind, moduleId }) => {
       let directory = repository.getSettings().archiveDirectory
+      if (kind === 'combined') directory = combinedDirectory(directory)
       if (kind === 'data') directory = dataDirectory
       if (kind === 'logs') directory = path.join(dataDirectory, 'logs')
       if (kind === 'module') {
@@ -657,7 +731,7 @@ export function registerIpc(
         directory = fileService.moduleDirectory(moduleId)
       }
       fs.mkdirSync(directory, { recursive: true })
-      const error = await shell.openPath(directory)
+      const error = process.env.COC_E2E_BACKGROUND === '1' ? '' : await shell.openPath(directory)
       if (error) throw new AppError('OPEN_DIRECTORY_FAILED', 'FILE', '无法打开文件夹，请检查路径。')
     }
   )
@@ -666,7 +740,7 @@ export function registerIpc(
     if (!fs.existsSync(resolved)) {
       throw new AppError('SHOW_ITEM_MISSING', 'FILE', '文件已经不存在，请检查归档目录。')
     }
-    shell.showItemInFolder(resolved)
+    if (process.env.COC_E2E_BACKGROUND !== '1') shell.showItemInFolder(resolved)
   })
   register('files:choose-note-image', empty, async () => {
     const options: Electron.OpenDialogOptions = {
@@ -952,14 +1026,14 @@ export function registerIpc(
     const resource = repository.findResource(resourceId)
     if (resource.kind === 'link') {
       if (!resource.url) throw new AppError('RESOURCE_NO_URL', 'FILE', '这条资料还没有填写网址。')
-      await shell.openExternal(resource.url)
+      if (process.env.COC_E2E_BACKGROUND !== '1') await shell.openExternal(resource.url)
       return
     }
     if (!resource.path) throw new AppError('RESOURCE_NO_PATH', 'FILE', '这条资料还没有指定文件。')
     if (!fs.existsSync(resource.path)) {
       throw new AppError('RESOURCE_MISSING', 'FILE', '文件找不到了，可能已被移动或删除，请重新指定路径。')
     }
-    const error = await shell.openPath(resource.path)
+    const error = process.env.COC_E2E_BACKGROUND === '1' ? '' : await shell.openPath(resource.path)
     if (error) throw new AppError('RESOURCE_OPEN_FAILED', 'FILE', '无法打开这个文件，请检查系统关联程序。')
   })
 

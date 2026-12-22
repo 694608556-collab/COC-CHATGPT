@@ -1,8 +1,10 @@
+import type { TableImportRow, TableImportOutcome } from './table-import'
 import type { LogAction, ManualFormat } from './logbook'
 import type { Coc7ImportPreview } from './coc7-import'
 import type {
   AppSettings,
   AppSnapshot,
+  FilterPreset,
   ArchiveEntry,
   CharacterData,
   ModulePlayStatus,
@@ -106,8 +108,11 @@ export interface CocApi {
     isMaximized(): Promise<boolean>
   }
   app: {
+    mergeArchive(payload:unknown,selected:string[],expected:string):Promise<void>
+    saveArchive(json:string):Promise<boolean>
     ready(): Promise<void>
     snapshot(): Promise<AppSnapshot>
+    workspaceView(previous?: string): Promise<import('./workspace-view').WorkspaceUpdate>
     version(): Promise<string>
   }
   modules: {
@@ -152,6 +157,7 @@ export interface CocApi {
       link?: string
       manualContent?: string
       manualFormat?: ManualFormat
+    manualNames?: string[]
       playDate?: string
       sequenceNo?: number
       status?: SessionRecord['status']
@@ -164,12 +170,15 @@ export interface CocApi {
           SessionRecord,
           'name' | 'link' | 'manualContent' | 'playDate' | 'dateSource' | 'status' | 'fetchedAt'
         >
-      > & { manualFormat?: ManualFormat; expectedUpdatedAt?: string }
+      > & { manualFormat?: ManualFormat; manualNames?: string[]; expectedUpdatedAt?: string }
     ): Promise<SessionRecord>
     delete(id: string): Promise<void>
     move(id: string, direction: -1 | 1): Promise<void>
     findDuplicate(moduleId: string, link: string, excludingId?: string): Promise<SessionRecord | undefined>
-    probe(id: string): Promise<SessionRecord>
+    probe(id: string, batchId?: string): Promise<SessionRecord>
+    cancelProbes(batchId: string): Promise<void>
+    previewTable(rows:TableImportRow[]):Promise<TableImportOutcome & {token:string}>
+    commitTable(rows:TableImportRow[], token:string):Promise<TableImportOutcome>
     resetProbe(id: string): Promise<SessionRecord>
     realignSequences(moduleId: string): Promise<number>
   }
@@ -181,15 +190,15 @@ export interface CocApi {
       moduleId?: string
       moduleIds?: string[]
       name?: string
-    }): Promise<CharacterData>
-    update(id: string, data: CharacterData): Promise<CharacterData>
+    } | { draft: CharacterData }): Promise<CharacterData>
+    update(id: string, data: CharacterData, expectedUpdatedAt?: string): Promise<CharacterData>
     convert(id: string, edition: 6 | 7): Promise<CharacterData>
     move(
       id: string,
       moduleId: string | undefined,
       oldModulePolicy: 'remove' | 'retain-name' | 'cancel'
     ): Promise<CharacterData>
-    delete(id: string): Promise<void>
+    delete(id: string, expectedUpdatedAt: string): Promise<void>
   }
   notes: {
     create(input: {
@@ -250,10 +259,11 @@ export interface CocApi {
     update(patch: SettingsPatch): Promise<AppSettings>
   }
   files: {
-    exportRecord(id: string, format: RecordExportFormat): Promise<ArchiveEntry>
-    batchExport(ids: string[], format: RecordExportFormat): Promise<BatchExportResult>
-    exportCombined(ids: string[], format: CombinedExportFormat): Promise<CombinedExportApiResult>
+    exportRecord(id: string, format: RecordExportFormat, filters?: Partial<FilterPreset>): Promise<ArchiveEntry>
+    batchExport(ids: string[], format: RecordExportFormat, filters?: Partial<FilterPreset>): Promise<BatchExportResult>
+    exportCombined(ids: string[], format: CombinedExportFormat, filters?: Partial<FilterPreset>): Promise<CombinedExportApiResult>
     exportTable(ids: string[] | undefined, format: 'csv' | 'xlsx'): Promise<ArchiveEntry>
+    saveImage(title: string, bytes: Uint8Array, characterId?: string): Promise<ArchiveEntry>
     exportCharacter(id: string, format: 'xlsx' | 'pdf'): Promise<ArchiveEntry>
     saveCharacterTemplate(edition: 6 | 7): Promise<ArchiveEntry>
     /** 原生选择七版XLSX并只读预览；取消返回undefined。 */
@@ -275,7 +285,7 @@ export interface CocApi {
     chooseArchiveDirectory(): Promise<string | undefined>
     archiveStatus(): Promise<{ ok: boolean; reason?: string }>
     archiveDefault(): Promise<string>
-    openDirectory(kind: 'archive' | 'data' | 'logs' | 'module', moduleId?: string): Promise<void>
+    openDirectory(kind: 'archive' | 'data' | 'logs' | 'module' | 'combined', moduleId?: string): Promise<void>
     showItem(targetPath: string): Promise<void>
   }
   backup: {
