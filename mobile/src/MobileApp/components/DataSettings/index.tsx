@@ -32,6 +32,7 @@ export function DataSettings(props: {
   onImport(): void
   onBackup(): void
   onZipBackup(): void
+  onArchiveExport(): void
   onTheme(theme: 'light' | 'dark'): void
   onSettings(settings: SettingsPatch): void
   onReadingOptions(patch: Partial<FilterPreset>): Promise<void>
@@ -203,7 +204,7 @@ export function DataSettings(props: {
           {props.snapshot.modules.length} 个模组 · {props.snapshot.records.length} 个场次 ·{' '}
           {props.snapshot.characters.length} 张角色卡
         </p>
-        <button className="primary" disabled={props.busy} onClick={props.onImport}>
+        <button data-restore-trigger className="primary" disabled={props.busy} onClick={props.onImport}>
           选择备份并预览
         </button>
         <button disabled={props.busy} onClick={props.onBackup}>
@@ -212,13 +213,17 @@ export function DataSettings(props: {
         <button disabled={props.busy} onClick={props.onZipBackup}>
           保存含归档 ZIP 备份
         </button>
+        <p className="muted">普通备份不含书签、收藏、线索和调查员生涯。请另存跑团档案。修改历史和阅读进度仅保存在本机。</p>
+        <button disabled={props.busy} onClick={props.onArchiveExport}>
+          另存跑团档案
+        </button>
         <p className="muted">
           卸载会删除应用内部数据库，卸载前请导出备份。导出的 TXT 文档不能替代完整数据备份。
         </p>
       </section>
       <section className="panel settings-panel">
         <h2>表格导入与导出</h2>
-        <button disabled={props.busy} onClick={props.onTableImport}>
+        <button data-table-import-trigger disabled={props.busy} onClick={props.onTableImport}>
           导入场次表格
         </button>
         <button
@@ -290,7 +295,7 @@ export function DataSettings(props: {
         </button>
       </section>
       <footer className="settings-version" role="region" aria-label="版本说明">
-        <p>COC 跑团记录簿 · 1.1.0</p>
+        <p>COC 跑团记录簿 · 1.3.0</p>
         <p>数据仅本机保存、无账户</p>
         <p>仅海豹链接相关联网</p>
         <p>应用制作：亦如长风万里沙</p>

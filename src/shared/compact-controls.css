@@ -1,0 +1,228 @@
+/* Frame and interactive target share a centre. Record cards and calendar cells
+   have their own layout because they also convey information. */
+.jr-panel button:not(.jr-row):not(.jr-day),
+.rc-sheet .rc-row > button,
+.rc-sheet .rc-grid > button,
+.rc-sheet .rc-item > button + button,
+.rc-sheet > header > button {
+  position: relative;
+  isolation: isolate;
+  box-sizing: border-box;
+  min-width: 44px;
+  margin: 0;
+  line-height: 1.3;
+  background: transparent;
+  border: 0;
+  border-radius: 9px;
+  box-shadow: none;
+  color: var(--text);
+}
+.jr-panel button:not(.jr-row):not(.jr-day)::before,
+.rc-sheet .rc-row > button::before,
+.rc-sheet .rc-grid > button::before,
+.rc-sheet .rc-item > button + button::before,
+.rc-sheet > header > button::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  pointer-events: none;
+  top: 6px;
+  bottom: 6px;
+  left: var(--frame-edge, 0px);
+  right: var(--frame-edge, 0px);
+  border: 1px solid var(--line);
+  border-radius: inherit;
+  background: var(--panel);
+}
+.jr-panel .jr-month > button,
+.jr-panel .jr-head .jr-close {
+  --frame-edge: 6px;
+}
+.jr-panel .jr-month > button:not(.jr-day) {
+  color: var(--accent);
+}
+.jr-panel .jr-head button.jr-close {
+  color: var(--muted);
+}
+.jr-panel button:not(.jr-row):not(.jr-day):hover:enabled,
+.jr-panel .dropdown-field button.dropdown-trigger[aria-expanded='true'],
+.rc-sheet .rc-row > button:hover:enabled,
+.rc-sheet .rc-grid > button:hover:enabled,
+.rc-sheet .rc-item > button + button:hover:enabled,
+.rc-sheet .rc-row > button[aria-pressed='true'],
+.rc-sheet > header > button:hover:enabled {
+  color: var(--accent);
+  background: transparent;
+  box-shadow: none;
+}
+.jr-panel button:not(.jr-row):not(.jr-day):enabled:active::before,
+.rc-sheet .rc-row > button[aria-pressed='true']::before,
+.rc-sheet .rc-row > button:enabled:active::before,
+.rc-sheet .rc-grid > button:enabled:active::before,
+.rc-sheet .rc-item > button + button:enabled:active::before,
+.rc-sheet > header > button:enabled:active::before {
+  border-color: var(--accent);
+  background: var(--soft, var(--accent-soft));
+}
+.jr-panel button:not(.jr-row):not(.jr-day):focus-visible,
+.rc-sheet .rc-row > button:focus-visible,
+.rc-sheet .rc-grid > button:focus-visible,
+.rc-sheet .rc-item > button + button:focus-visible,
+.rc-sheet > header > button:focus-visible {
+  outline: 0;
+  box-shadow: none;
+}
+.jr-panel button:not(.jr-row):not(.jr-day):focus-visible::before,
+.jr-panel button:not(.jr-row):not(.jr-day):hover:enabled::before,
+.jr-panel .dropdown-field button.dropdown-trigger[aria-expanded='true']::before,
+.rc-sheet .rc-row > button:focus-visible::before,
+.rc-sheet .rc-grid > button:focus-visible::before,
+.rc-sheet .rc-item > button + button:focus-visible::before,
+.rc-sheet > header > button:focus-visible::before {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft, rgba(109, 69, 245, 0.14));
+}
+.jr-panel button.jr-primary:not(.jr-row):not(.jr-day),
+.jr-panel button.jr-primary:not(.jr-row):not(.jr-day):hover:enabled,
+.rc-sheet .rc-row > button.rc-accept,
+.rc-sheet .rc-row > button.rc-accept:hover:enabled {
+  color: white;
+  background: transparent;
+}
+.jr-panel button.jr-primary:not(.jr-row):not(.jr-day)::before,
+.jr-panel button.jr-primary:not(.jr-row):not(.jr-day):enabled:active::before,
+.rc-sheet .rc-row > button.rc-accept::before,
+.rc-sheet .rc-row > button.rc-accept:enabled:active::before {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+.rc-sheet .rc-row > button,
+.rc-sheet .rc-grid > button,
+.rc-sheet .rc-item > button + button,
+.rc-sheet > header > button,
+.jr-panel .jr-mark-actions > button {
+  min-height: 44px;
+  padding: 9px 10px;
+}
+.jr-panel .jr-mark-actions > button,
+.rc-options .rc-row > button {
+  white-space: nowrap;
+}
+.rc-sheet > header > button {
+  --frame-edge: 6px;
+  width: 44px;
+  margin-right: -6px;
+  padding-inline: 0;
+}
+.rc-sheet > header {
+  padding-block: 7px;
+  margin-bottom: 8px;
+}
+.jr-panel .jr-mark-actions {
+  margin-top: 4px;
+  gap: 0 8px;
+}
+.jr-panel article.jr-mark {
+  padding-block: 10px;
+}
+/* Fractional Electron zoom can round 44 CSS pixels down. Keep the same visible outline. */
+.journal-content .jr-panel .jr-mark-actions > button {
+  min-width: 46px;
+  min-height: 46px;
+}
+.journal-content .jr-panel .jr-mark-actions > button::before {
+  top: 7px;
+  bottom: 7px;
+}
+.rc-sheet .rc-row {
+  margin-block: 4px;
+  row-gap: 0;
+}
+.rc-sheet .rc-grid,
+.jr-panel .jr-grid {
+  row-gap: 0;
+}
+.rc-options .rc-appearance {
+  --frame-edge: 3px;
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 3.4fr);
+  align-items: center;
+  gap: 12px;
+  margin: 6px -3px 0;
+}
+.rc-options .rc-appearance .rc-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  margin: 0;
+  gap: 1px;
+}
+.rc-options .rc-appearance .rc-row:last-child {
+  grid-template-columns: minmax(0, 1.4fr) repeat(2, minmax(0, 1fr));
+}
+.rc-options .rc-appearance .rc-row > button {
+  min-width: 0;
+  width: 100%;
+  padding: 0;
+}
+@media (max-width: 500px) {
+  .rc-options .rc-appearance {
+    --frame-edge: 2px;
+    margin-inline: -2px;
+    column-gap: 4px;
+  }
+  .rc-options .rc-appearance .rc-row > button {
+    font-size: 13px;
+    font-size: min(1em, max(12px, 4vw));
+  }
+  .jr-panel .jr-mark-actions > button,
+  .rc-options .rc-sheet > .rc-row > button {
+    padding-inline: 8px;
+    font-size: 14px;
+    font-size: min(1em, max(12px, 4.5vw));
+  }
+  .jr-panel .jr-mark-actions {
+    column-gap: 6px;
+  }
+}
+@media (max-width: 359px) {
+  .rc-shade.rc-options {
+    padding-inline: 6px;
+  }
+  .rc-options .rc-sheet {
+    padding-inline: 9px;
+  }
+}
+@media (max-width: 300px) {
+  .rc-options .rc-appearance {
+    --frame-edge: 1px;
+    column-gap: 3px;
+  }
+}
+
+
+/* Inline actions after the transfer preview are adjacent without a flex parent. */
+.jr-panel article > button + button:not(.jr-row):not(.jr-day) {
+  margin-left: 8px;
+}
+/* Keep the visual border compact without placing an invisible extension over other rows. */
+.rc-sheet .rc-item > button + button {
+  align-self: center;
+  white-space: nowrap;
+}
+
+.jr-panel label.check-line,
+.rc-sheet label.check-line {
+  display: inline-flex;
+  max-width: 100%;
+  align-items: center;
+  gap: 7px;
+  min-height: 32px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.jr-panel label.check-line > input[type='checkbox'],
+.rc-sheet label.check-line > input[type='checkbox'] {
+  margin: 0;
+  flex-shrink: 0;
+}

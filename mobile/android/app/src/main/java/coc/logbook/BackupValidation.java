@@ -114,7 +114,7 @@ final class BackupValidation {
             }
             if("online".equals(value.getString("sourceType"))){
                 for(String source:new String[]{value.optString("cacheSourceUrl"),raw.optString("sourceUrl")})
-                    if(!source.isEmpty()&&!source.equals(value.optString("link")))throw new IllegalArgumentException("正文来源与场次链接不一致。");
+                    if(!source.isEmpty()&&!SeaSource.same(source,value.optString("link")))throw new IllegalArgumentException("正文来源与场次链接不一致。");
             }
         }
     }

@@ -89,6 +89,22 @@ public final class MetadataCheck {
         check(exact.equals(renamed.get("rawContent")),"exact body text/precision preserved");
         check("9".equals(renamed.get("order")),"latest order overlay");
         check(!fields.get("recordValues").contains("rawContent"),"body absent from writes");
+        // Only the provider and the decoded key identify the log. Keep exact credentials on requests.
+        String canonical = "https://log.weizaima.com/?key=public%2B1#old";
+        Map<String,String> online = new java.util.LinkedHashMap<>(original);
+        online.put("link",JSONObject.quote(canonical));
+        for (String same : new String[]{"https://log.weizaima.com?key=public%2B1#old",
+                "HTTP://LOG.WEIZAIMA.COM/?extra=y&key=public%2b1#new"}) {
+            JSONObject changed = new JSONObject(value.toString()).put("link",same);
+            JSONObject entry = EntityEdits.record(changed,online,modules,rows,now);
+            check(entry.getBoolean("keepBody"),"equivalent edit lost body");
+            check(same.equals(entry.getJSONObject("value").getString("link")),"credential was changed");
+        }
+        for (String other : new String[]{"https://log.weizaima.com?key=public+1",
+                "https://log.dice.zone/?key=public%2B1","https://log.weizaima.com/?key=Public%2B1"}) {
+            JSONObject changed = new JSONObject(value.toString()).put("link",other);
+            check(!EntityEdits.record(changed,online,modules,rows,now).getBoolean("keepBody"),"different source");
+        }
         JSONObject invalid = new JSONObject(value.toString()).put("rawContent",new JSONObject());
         rejects(() -> EntityEdits.record(invalid,renamed,modules,RecordOverlay.rows(fields),now));
         rejects(() -> EntityEdits.record(new JSONObject(value.toString()).put("sequenceNo",-1),renamed,modules,RecordOverlay.rows(fields),now));

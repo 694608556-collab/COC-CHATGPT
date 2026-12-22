@@ -38,7 +38,8 @@ export function organizeRecords(
 export async function prepareStructuredEdit(
   current: MobileSnapshot,
   draft: Extract<Edit, { kind: 'record' }>,
-  format?: ManualFormat
+  format?: ManualFormat,
+  names?: string[]
 ): Promise<MobileSnapshot> {
   const old = current.records.find((row) => row.id === draft.value.id)
   if (
@@ -58,7 +59,7 @@ export async function prepareStructuredEdit(
     prepared.sourceType === 'manual' &&
     (old?.sourceType !== 'manual' || old.manualContent !== prepared.manualContent || format !== undefined)
   ) {
-    const parsed = prepareManual({ ...prepared, rawContent: undefined }, format ?? 'auto')
+    const parsed = prepareManual({ ...prepared, rawContent: undefined }, format ?? 'auto', names)
     updated = parsed.rawContent ? reconcileLog(parsed, undefined, moduleRows) : parsed
   } else if (old && old.moduleId !== prepared.moduleId && prepared.rawContent) {
     updated = moveLog(prepared, old, moduleRows)

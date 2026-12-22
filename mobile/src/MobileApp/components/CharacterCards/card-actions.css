@@ -1,0 +1,275 @@
+.card-commands,
+.card-commands .card-pair,
+.card-edition-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.card-commands {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+.card-commands .card-pair:last-child {
+  margin-left: auto;
+}
+.card-commands button,
+.card-edition-actions button {
+  min-height: 44px;
+  margin: 0;
+}
+.card-edition {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 14px;
+  background: var(--soft);
+  border-radius: 10px;
+  color: var(--accent);
+  font-weight: 600;
+}
+.card-editor-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.card-editor-heading h2 {
+  min-width: 0;
+  margin: 0;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+.card-edition-actions {
+  flex: none;
+}
+.card-edition-actions .field {
+  min-width: 0;
+  width: calc(110px * var(--display-scale, 1));
+  max-width: 132px;
+  margin: 0;
+}
+.card-edition-actions label {
+  /* The combobox retains the full accessible name via its aria-label. */
+  display: none;
+}
+.card-edition-actions .dropdown-trigger {
+  margin: 0;
+  min-height: 44px;
+  padding: 5px 10px;
+  font-size: calc(13px * var(--display-scale, 1));
+  color: var(--text);
+}
+.character-detail-heading {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.character-detail-heading .character-title {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+.character-detail-heading > button {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+  padding-inline: 9px;
+}
+.card-commands .card-image-button:focus-visible {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--soft);
+}
+.panel.recent-saved.recent-docked,
+.operation-feedback.card-download-feedback {
+  position: fixed;
+  z-index: 35;
+  bottom: calc(env(safe-area-inset-bottom, 0px) + 88px);
+  right: calc(env(safe-area-inset-right, 0px) + 12px);
+  width: min(390px, calc(100% - 24px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px)));
+  max-height: calc(var(--visible-height, 100vh) - 144px);
+  overflow: auto;
+  margin: 0;
+  border-radius: 12px;
+  box-shadow: 0 6px 30px #1713261a;
+}
+.operation-feedback.card-download-feedback .system-message {
+  margin: 0;
+}
+.panel.recent-saved.recent-docked small {
+  display: block;
+}
+.panel.recent-saved.recent-docked > button {
+  min-height: 44px;
+}
+/* Keep each touch target 44px tall. Draw only the compact inner frame. */
+.edit-actions.card-new-actions {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  max-width: calc(476px * var(--display-scale, 1));
+  margin-top: -6px;
+  margin-bottom: 6px;
+}
+.edit-actions.card-new-actions > button,
+.character-detail-heading > button,
+.card-commands .card-pair > button,
+.card-edition-actions .dropdown-field > .dropdown-trigger,
+.panel.recent-saved.recent-docked > button {
+  isolation: isolate;
+  position: relative;
+  min-width: 0;
+  min-height: 44px;
+  padding-block: 0;
+  margin: 0;
+  border: 0;
+  border-radius: 9px;
+  white-space: nowrap;
+  background: transparent;
+}
+.edit-actions.card-new-actions > button {
+  padding-inline: 1px;
+  font-size: calc(13px * var(--display-scale, 1));
+}
+/* Align the visible frame with the top of the panel and keep the 44px hit area. */
+.character-detail-heading > button {
+  margin-block: -6px;
+}
+.edit-actions.card-new-actions > button::before,
+.character-detail-heading > button::before,
+.card-commands .card-pair > button::before,
+.card-edition-actions .dropdown-field > .dropdown-trigger::before,
+.panel.recent-saved.recent-docked > button::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  top: 6px;
+  bottom: 6px;
+  left: var(--frame-edge, 0px);
+  right: var(--frame-edge, 0px);
+  border: 1px solid var(--line);
+  border-radius: inherit;
+  background: var(--panel);
+  pointer-events: none;
+}
+.card-new-actions .card-image-button[aria-pressed='true'] {
+  color: var(--accent);
+}
+.card-new-actions .card-image-button[aria-pressed='true']::before,
+.edit-actions.card-new-actions > button:enabled:active::before,
+.character-detail-heading > button:enabled:active::before {
+  border-color: var(--accent);
+  background: var(--soft);
+}
+.edit-actions.card-new-actions > button:focus-visible::before,
+.character-detail-heading > button:focus-visible::before {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--soft);
+}
+/* The detail, edition picker and feedback actions use the list's tap targets. */
+.card-commands .card-pair > button,
+.card-edition-actions .dropdown-field > .dropdown-trigger,
+.panel.recent-saved.recent-docked > button {
+  min-height: 44px;
+  padding: 9px 10px;
+  line-height: 1.3;
+}
+.panel.recent-saved.recent-docked > button + button {
+  margin-left: 8px;
+}
+.card-commands .card-edition {
+  min-height: 32px;
+  line-height: 1.3;
+  font-size: calc(13px * var(--display-scale, 1));
+}
+.card-commands {
+  row-gap: 0;
+  margin-top: -6px;
+  margin-bottom: 6px;
+}
+.card-commands .card-pair > button:enabled:active::before,
+.panel.recent-saved.recent-docked > button:enabled:active::before {
+  background: var(--soft);
+  border-color: var(--accent);
+}
+.card-edition-actions .dropdown-field > .dropdown-trigger[aria-expanded='true']::before,
+.card-edition-actions .dropdown-field > .dropdown-trigger:focus-visible::before,
+.card-commands .card-pair > button:focus-visible::before,
+.panel.recent-saved.recent-docked > button:focus-visible::before {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--soft);
+}
+.card-edition-actions .dropdown-field > .dropdown-trigger[aria-expanded='true'],
+.card-edition-actions .dropdown-field > .dropdown-trigger:focus-visible,
+.card-commands .card-pair > button:focus-visible {
+  box-shadow: none;
+  border: 0;
+}
+.card-selection-hint {
+  margin: 0 0 10px;
+  font-size: calc(13px * var(--display-scale, 1));
+  color: var(--muted);
+}
+.record-card.card-image-choice:focus-visible,
+.record-card.card-image-choice:active {
+  border-color: var(--accent);
+  background: var(--soft);
+}
+@media (max-width: 559px) {
+  .card-new-actions[data-large-type] button > span {
+    display: none;
+  }
+  .edit-actions.card-new-actions[data-large-type] {
+    max-width: calc(346px * var(--display-scale, 1));
+  }
+}
+@media (max-width: 439px) {
+  .card-new-actions button > span {
+    display: none;
+  }
+  .edit-actions.card-new-actions {
+    max-width: calc(346px * var(--display-scale, 1));
+    gap: 7px;
+  }
+  .edit-actions.card-new-actions > button {
+    font-size: calc(14px * var(--display-scale, 1));
+  }
+}
+@media (max-width: 369px) {
+  .edit-actions.card-new-actions {
+    gap: 6px;
+  }
+  .edit-actions.card-new-actions > button {
+    font-size: calc(13px * var(--display-scale, 1));
+  }
+}
+@media (max-width: 339px) {
+  .edit-actions.card-new-actions[data-large-type] > button {
+    font-size: calc(12px * var(--display-scale, 1));
+  }
+}
+@media (max-width: 375px) {
+  .card-commands {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .card-commands .card-pair,
+  .card-commands .card-pair:last-child {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    margin: 0;
+  }
+  .card-edition {
+    justify-content: center;
+  }
+}
+.navigation-dock > .panel.recent-docked,
+.navigation-dock > .operation-feedback.card-download-feedback {
+  position: absolute;
+  bottom: calc(100% + 8px);
+}

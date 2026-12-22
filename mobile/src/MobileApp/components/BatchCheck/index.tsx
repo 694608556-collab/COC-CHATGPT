@@ -1,4 +1,7 @@
-import { useMemo, useState } from 'react'
+import { RecordCheck } from './RecordCheck'
+import { recordHealth } from '../../../../../src/shared/record-health'
+import { useMemo, useRef, useState } from 'react'
+import type { FetchControl } from '../../fetch-records'
 import type { ModuleRecord, SessionRecord } from '../../../../../src/shared/types'
 
 type Mode = 'module' | 'record'
@@ -62,18 +65,29 @@ function initialResult(record: SessionRecord): ResultRow {
 export function BatchCheck({
   modules,
   records,
+  deferred,
   onClose,
   onRun
 }: {
+  deferred?: ReadonlySet<string>
   modules: ModuleRecord[]
   records: SessionRecord[]
   onClose(): void
-  onRun(ids: string[], onResult: (record: SessionRecord) => void): Promise<void>
+  onRun(ids: string[], onResult: (record: SessionRecord) => void, control?: FetchControl): Promise<void>
 }): React.JSX.Element {
   const [mode, setMode] = useState<Mode>('module')
   const [moduleIds, setModuleIds] = useState<Set<string>>(new Set())
   const [recordIds, setRecordIds] = useState<Set<string>>(new Set())
   const [running, setRunning] = useState(false)
+  const active = useRef<AbortController | null>(null)
+  const [closing, setClosing] = useState('')
+  function stop() {
+    if (!running) return onClose()
+    if (!closing && active.current) {
+      active.current.abort()
+      setClosing('正在停止')
+    }
+  }
   const [completed, setCompleted] = useState(false)
   const [results, setResults] = useState<ResultRow[]>([])
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
@@ -108,7 +122,11 @@ export function BatchCheck({
 
   /** 沿用父级限量并发及一次CAS提交，失败保留面板而不宣称保存完成。@returns 无返回值。 */
   const runChecks = async (): Promise<void> => {
-    if (running || !selected.length) return
+    if (running || active.current || !selected.length) return
+    const controller = new AbortController()
+    active.current = controller
+    let received = 0
+    setClosing('')
     setRunning(true)
     setCompleted(false)
     setRefreshError('')
@@ -119,6 +137,7 @@ export function BatchCheck({
       await onRun(
         selected.map((record) => record.id),
         (updated) => {
+          received++
           setResults((current) =>
             current.map((item) =>
               item.id === updated.id
@@ -131,16 +150,44 @@ export function BatchCheck({
                 : item
             )
           )
-        }
+        },
+        { signal: controller.signal, onCommitting: () => setClosing('正在保存') }
       )
       setCompleted(true)
     } catch (error) {
+      if (controller.signal.aborted && error instanceof DOMException && error.name === 'AbortError') {
+        setResults(current => current.map(row => row.state === 'manual' ? row : {
+          ...row, state: 'pending', message: row.state === 'running' ? '未处理' : '已检测，未保存'
+        }))
+        setRefreshError('本批已取消，已检测 ' + received + ' 场，未处理 ' + (targets.length - received) + ' 场，结果未保存。')
+        return
+      }
       setRefreshError(error instanceof Error ? error.message : '保存失败，请重试；未写入部分结果。')
     } finally {
+      active.current = null
+      setClosing('')
       setRunning(false)
     }
   }
 
+  const saved = useMemo(
+    () => new Set(records.filter((r) => recordHealth(r, deferred).saved).map((r) => r.id)),
+    [records, deferred]
+  )
+
+  const [supplementId, setSupplementId] = useState<string>()
+  if (supplementId) {
+    return (
+      <RecordCheck
+        records={records}
+        moduleId={supplementId}
+        name={modules.find((m) => m.id === supplementId)?.name ?? '当前模组'}
+        deferred={deferred}
+        onClose={() => setSupplementId(undefined)}
+        onRun={onRun}
+      />
+    )
+  }
   return (
     <div className="modal-backdrop batch-backdrop">
       <section className="panel batch-check" role="dialog" aria-modal="true" aria-label="批量检测">
@@ -215,7 +262,7 @@ export function BatchCheck({
                     <span>
                       {modules.find((module) => module.id === record.moduleId)?.name} · {record.name}
                     </span>
-                    <small>{statusText(record.status)}</small>
+                    <small>{recordHealth(record, deferred).label}</small>
                   </label>
                 ))}
           </div>
@@ -248,9 +295,23 @@ export function BatchCheck({
                     </button>
                     {open && (
                       <section className="check-module-records">
+                        {mode === 'module' && !running && (
+                          <button
+                            type="button"
+                            className="secondary batch-supplement"
+                            onClick={() => setSupplementId(module.id)}
+                          >
+                            补存缺失正文
+                          </button>
+                        )}
                         {rows.map((item) => (
                           <div key={item.id} className="check-result-row" data-state={item.state}>
-                            <strong title={item.link}>{item.name}</strong>
+                            <strong title={item.name}>
+                              {item.name}
+                              <small className="check-local">
+                                {saved.has(item.id) ? ' · 本机可读' : ' · 本机未保存'}
+                              </small>
+                            </strong>
                             <span>{item.state === 'running' ? '检测中' : item.message || '等待检测'}</span>
                           </div>
                         ))}
@@ -268,8 +329,8 @@ export function BatchCheck({
             共 {selected.length} 场 · 链接 {targets.length} 条 · 成功 {succeeded} · 失败 {failed} ·
             手动保存内容 {manualCount} 场{running ? ` · 已检测 ${finished}/${targets.length}` : ''}
           </span>
-          <button className="secondary" disabled={running} onClick={onClose}>
-            取消
+          <button className="secondary" disabled={!!closing} onClick={stop}>
+            {closing || (running ? '取消检测' : '取消')}
           </button>
           <button
             className="primary"

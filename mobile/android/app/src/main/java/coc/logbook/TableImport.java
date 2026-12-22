@@ -1,10 +1,93 @@
 package coc.logbook;
 
 import java.util.*;
+import java.io.*;
 import org.json.*;
 
 /** Additive table candidates never own existing native bodies or unrelated metadata. */
 final class TableImport {
+    /**
+     * Compare the decoded UTF-16 source, not the spelling of JSON escapes. The
+     * caller owns the SQLite cursors and no complete old transcript is copied.
+     */
+    private static final class BodyText {
+        private final BufferedReader input;
+        private boolean ended;
+        BodyText(Reader source)throws IOException {
+            input=new BufferedReader(source);
+            int c;do{c=input.read();}while(c>=0&&Character.isWhitespace(c));
+            if(c!='"')throw conflict();
+        }
+        int next()throws IOException {
+            if(ended)return -1;
+            int c=input.read();
+            if(c=='"'){ended=true;return -1;}
+            if(c<32)throw conflict();
+            if(c!='\\')return c;
+            switch(c=input.read()){
+                case '"':case '/':case '\\':return c;
+                case 'n':return '\n';
+                case 'r':return '\r';
+                case 't':return '\t';
+                case 'f':return '\f';
+                case 'b':return '\b';
+                case 'u':
+                    int value=0;
+                    for(int i=0;i<4;i++){
+                        int digit=Character.digit(input.read(),16);
+                        if(digit<0)throw conflict();
+                        value=value*16+digit;
+                    }
+                    return value;
+                default:throw conflict();
+            }
+        }
+        void expect(String part)throws IOException {
+            for(int i=0;i<part.length();i++)if(next()!=part.charAt(i))throw conflict();
+        }
+    }
+    private static IOException conflict(){
+        return new IOException("同名场次有本地编辑或无法核对的整理稿。已保留原文，请先备份并在正文整理中核对。");
+    }
+    static boolean equalText(Reader left,Reader right)throws IOException {
+        BodyText a=new BodyText(left), b=new BodyText(right);
+        for(;;){int c=a.next();if(c!=b.next())return false;if(c<0)return true;}
+    }
+    /** Only discard a local, non-edited parse that reconstructs this exact source.
+     * Opaque legacy blobs and empty caches keep every original number and byte. */
+    static boolean replaceableManual(Reader raw,Reader previous)throws Exception {
+        final BodyText[] old={null};
+        final boolean[] current={false};
+        new RawJson(raw).object((name,value)->{
+            if(name.equals("parserVersion"))current[0]="2".equals(value.take());
+            else if(name.equals("messages"))value.array(item->{
+                if(old[0]==null)old[0]=new BodyText(previous);
+                JSONObject message=new JSONObject(item.take()),source=message.optJSONObject("raw");
+                if(source==null||source.has("__logbook110")||"logbook-deleted".equals(message.optString("type"))
+                    ||!Arrays.asList("plain","organized","qq").contains(source.optString("manualFormat"))
+                    ||!(message.opt("text") instanceof String)||!(source.opt("separator") instanceof String))throw conflict();
+                String prefix=source.optString("before",""),display=message.optString("displayName","");
+                if(!display.isEmpty()&&!display.equals("未署名")&&!display.equals("未知发言者")&&!prefix.contains(display))throw conflict();
+                old[0].expect(prefix);
+                old[0].expect(message.getString("text"));
+                old[0].expect(source.getString("separator"));
+            });
+            else value.skip();
+        });
+        if(old[0]==null)return false;
+        if(!current[0]||old[0].next()!=-1)throw conflict();
+        return true;
+    }
+    static boolean dateChange(JSONObject old,JSONObject row){
+        if(!"manual".equals(row.optString("dateSource"))||!(row.opt("playDate") instanceof String))return false;
+        String value=row.optString("playDate");
+        if(!value.matches("[1-9][0-9]{3}-[0-9]{2}-[0-9]{2}"))return false;
+        Calendar date=new GregorianCalendar(TimeZone.getTimeZone("UTC"),Locale.ROOT);
+        date.clear();date.setLenient(false);
+        date.set(Integer.parseInt(value.substring(0,4)),Integer.parseInt(value.substring(5,7))-1,Integer.parseInt(value.substring(8)));
+        try{date.getTimeInMillis();}catch(IllegalArgumentException invalid){return false;}
+        return !value.equals(old.optString("playDate"))||!"manual".equals(old.optString("dateSource"));
+    }
     static boolean equal(Object a,Object b)throws Exception {
         if(a==b)return true;
         if(a==null||b==null)return false;
@@ -40,7 +123,8 @@ final class TableImport {
                 JSONObject old=rows.getJSONObject(positions.get(id));
                 String[] ignored;
                 if(group[0].equals("records")){
-                    if(!"manual".equals(old.optString("sourceType"))||!(value.get("manualContent") instanceof String)||value.has("rawContent"))fail();
+                    if(!"manual".equals(old.optString("sourceType"))||value.has("rawContent")||
+                            (value.has("manualContent")?!(value.opt("manualContent") instanceof String):!dateChange(old,value)))fail();
                     ignored=new String[]{"manualContent","updatedAt","playDate","dateSource"};
                 }else ignored=new String[]{"kps","pairs"};
                 if(!equal(without(old,ignored),without(value,ignored)))fail();
@@ -97,7 +181,7 @@ final class TableImport {
                 if(kind.equals("modules")){if(!equal(without(old,"kps","pairs"),without(next,"kps","pairs")))fail();}
                 else if(kind.equals("characters")){if(!equal(old,next))fail();}
                 else {
-                    boolean touched=next.has("manualContent");
+                    boolean touched=next.has("manualContent")||dateChange(old,next);
                     if(touched&&!"manual".equals(old.optString("sourceType")))fail();
                     String[] ignored=touched?new String[]{"manualContent","updatedAt","playDate","dateSource"}:new String[]{};
                     if(!equal(without(old,ignored),without(next,ignored)))fail();

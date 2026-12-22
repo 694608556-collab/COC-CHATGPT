@@ -1,3 +1,4 @@
+import { mediaChange, isSourceDifference } from '../../../src/shared/record-health'
 import { buildSeaApiUrl, parseSeaLogUrl, classifyProbe, isAllowedSeaRedirect } from './sea-parser'
 import { parseSeaInBackground } from './background'
 import { withFetchedLog, withParseFailure } from './fetch-result'
@@ -19,16 +20,21 @@ export async function requestRecord(
   let reply: Awaited<ReturnType<LogbookPort['fetchLog']>>
   try {
     reply = await port.fetchLog({ url })
-  } catch {
+  } catch (error) {
+    const unsupported =
+      new URL(url).hostname === 'log-api.dice.zone' &&
+      String((error as { message?: unknown })?.message ?? '').includes('不支持此日志请求')
     return {
       record: {
         ...record,
         status: 'fetch_failed',
-        lastError: '网络连接失败或超时。已有正文保留，可稍后重试。'
+        lastError: unsupported
+          ? '本机原生版本尚不支持 log.dice.zone。可从新版电脑端导入已保存正文。'
+          : '网络连接失败或超时。已有正文保留，可稍后重试。'
       }
     }
   }
-  if (!isAllowedSeaRedirect(reply.url)) throw new Error('服务返回了不受信任的地址。')
+  if (!isAllowedSeaRedirect(reply.url, url)) throw new Error('服务返回了不受信任的地址。')
   if (reply.status < 200 || reply.status >= 300)
     return {
       record: {
@@ -51,13 +57,22 @@ export async function requestRecord(
  */
 export async function fetchRecord(
   port: Pick<LogbookPort, 'fetchLog'>,
-  record: SessionRecord
+  record: SessionRecord,
+  confirmMedia?: (name: string) => boolean | Promise<boolean>,
+  confirmDifference?: (name: string, warning: string) => Promise<boolean>
 ): Promise<SessionRecord> {
   const fetched = await requestRecord(port, record)
   if (fetched.text === undefined) return fetched.record
+  let log
   try {
-    return withFetchedLog(record, await parseSeaInBackground(fetched.text, record.link))
-  } catch {
-    return withParseFailure(record)
+    log = await parseSeaInBackground(fetched.text, record.link)
+  } catch (error) {
+    return withParseFailure(record, error)
   }
+  const next = withFetchedLog(record, log)
+  if (next.lastError === mediaChange && await confirmMedia?.(record.name))
+    return withFetchedLog(record, log, undefined, record, undefined, true)
+  if (isSourceDifference(next.lastError) && await confirmDifference?.(record.name, next.lastError))
+    return withFetchedLog(record, log, undefined, record, undefined, false, next.lastError)
+  return next
 }

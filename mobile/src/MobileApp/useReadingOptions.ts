@@ -4,7 +4,13 @@ import { readingPreset } from '../../../src/shared/reading-preset'
 
 // Local reading choices, like font size. Never add unknown keys to the native backup schema.
 const storageKey = 'coc-reading-v1'
-const defaults = { hideEmpty: true, hideStickers: false, hideSystem: false, mergeConsecutive: false }
+const defaults = {
+  hideEmpty: true,
+  hideStickers: false,
+  hideSystem: false,
+  simplifyRolls: false,
+  mergeConsecutive: false
+}
 
 function localChoices(source: unknown) {
   const choices = { ...defaults }
@@ -36,9 +42,8 @@ export function useReadingOptions(
       // 新开启只写原生设置，慢写、回滚和重试都跟随同一笔事务。
       const native = { ...patch }
       for (const key of Object.keys(defaults) as (keyof typeof defaults)[]) delete native[key]
-      const local = patch.hideImages === false && latest.current.hideStickers
-        ? { ...patch, hideStickers: false }
-        : patch
+      const local =
+        patch.hideImages === false && latest.current.hideStickers ? { ...patch, hideStickers: false } : patch
       if (Object.keys(local).some((key) => Object.prototype.hasOwnProperty.call(defaults, key))) {
         const next = localChoices({ ...latest.current, ...local })
         try {

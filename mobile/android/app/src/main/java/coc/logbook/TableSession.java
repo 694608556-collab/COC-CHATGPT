@@ -459,7 +459,7 @@ final class TableSession implements AutoCloseable {
         java.net.URI uri=new java.net.URI(trim(value));String scheme=uri.getScheme()==null?"":uri.getScheme().toLowerCase(Locale.ROOT);boolean key=false;
         if(uri.getRawQuery()!=null)for(String part:uri.getRawQuery().split("&")){String[] pair=part.split("=",2);if(java.net.URLDecoder.decode(pair[0],"UTF-8").equals("key")){key=pair.length==2&&!trim(java.net.URLDecoder.decode(pair[1],"UTF-8")).isEmpty();break;}}
         boolean defaultPort=uri.getPort()==-1||scheme.equals("https")&&uri.getPort()==443||scheme.equals("http")&&uri.getPort()==80;
-        if(!Arrays.asList("http","https").contains(scheme)||!"log.weizaima.com".equalsIgnoreCase(uri.getHost())||uri.getRawUserInfo()!=null&&!uri.getRawUserInfo().isEmpty()||!defaultPort||!key)throw new IOException("请输入包含 key 参数的完整海豹日志网址。");
+        if(!Arrays.asList("http","https").contains(scheme)||(!"log.weizaima.com".equalsIgnoreCase(uri.getHost())&&!"log.dice.zone".equalsIgnoreCase(uri.getHost()))||uri.getRawUserInfo()!=null&&!uri.getRawUserInfo().isEmpty()||!defaultPort||!key)throw new IOException("请输入包含 key 参数的完整海豹日志网址。");
         if(uri.getRawFragment()!=null){String fragment=uri.getRawFragment();for(int start=0;start<fragment.length();){if(fragment.charAt(start)!='%'){start++;continue;}ByteArrayOutputStream bytes=new ByteArrayOutputStream();while(start<fragment.length()&&fragment.charAt(start)=='%'){if(start+2>=fragment.length())throw new IOException("链接密码转义无效。");bytes.write(Integer.parseInt(fragment.substring(start+1,start+3),16));start+=3;}StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(bytes.toByteArray()));}}
     }
     private String participantKey(JSONObject pair)throws Exception{
@@ -505,7 +505,11 @@ final class TableSession implements AutoCloseable {
         boolean participantsChanged=false;
         if(currentModule==null||!moduleName.equals(currentModuleName)){
             flushModuleCount();
-            String foundID=null;try(Cursor match=stage.rawQuery("SELECT id FROM modules WHERE name=? ORDER BY ordinal LIMIT 1",new String[]{moduleName})){if(match.moveToFirst())foundID=match.getString(0);}
+            String foundID=null;
+            try(Cursor match=stage.rawQuery("SELECT id FROM modules WHERE name=? ORDER BY ordinal LIMIT 2",new String[]{moduleName})){
+                if(match.moveToFirst())foundID=match.getString(0);
+                if(foundID!=null&&match.moveToNext())notice("warnings",moduleName+"：存在同名模组，将按列表中第一个模组导入。");
+            }
             JSONObject found;
             if(foundID==null){foundID=UUID.randomUUID().toString();long order=scalar("SELECT COUNT(*) FROM modules");found=new JSONObject().put("id",foundID).put("name",moduleName).put("playStatus",input.optString("playStatus","not_started")).put("kps",new JSONArray()).put("pairs",new JSONArray()).put("order",order).put("collapsed",false).put("createdAt",now).put("updatedAt",now);execute("INSERT INTO modules(id,name,ordinal,value) VALUES(?,?,?,?)",foundID,moduleName,order,storeText(found.toString()));}else found=value("modules",foundID);
             currentModuleName=moduleName;currentModuleID=foundID;currentModule=found;currentModuleCount=scalar("SELECT count FROM modules WHERE id=?",foundID);
@@ -519,8 +523,33 @@ final class TableSession implements AutoCloseable {
         if(participantsChanged){module.put("kps",new JSONArray(currentKps));module.put("pairs",new JSONArray(currentPairs.values()));replaceText("modules",moduleID,"value",module.toString());}
         addTiming("rowValidationModuleMs",rowPhase);rowPhase=System.nanoTime();
         String manual=input.optString("manualContent","");boolean hasManual=!trim(manual).isEmpty();List<String> matches=new ArrayList<>();
-        if(hasManual){String sql="SELECT id FROM records WHERE module_id=? AND source='manual' AND name=?"+(link.isEmpty()?"":" AND link=?")+" LIMIT 2";try(Cursor found=stage.rawQuery(sql,link.isEmpty()?new String[]{moduleID,session}:new String[]{moduleID,session,link})){while(found.moveToNext())matches.add(found.getString(0));}}
-        if(matches.size()==1){String id=matches.get(0);JSONObject record=recordValue(id);record.put("updatedAt",now);if(input.has("playDate")&&!input.getString("playDate").isEmpty()){record.put("playDate",input.getString("playDate"));record.put("dateSource","manual");}RecordText encoded=validateCombined(record,manual,-1);replaceRecordMetadata(id,encoded);replaceText("records",id,"manual",encoded.manual,encoded.manualBytes);execute("UPDATE records SET changed=1 WHERE id=?",id);updated++;notice("names",moduleName+" / "+record.getString("name"));notice("warnings",record.getString("name")+"：将更新已有同名手动场次正文，确认后生效。");return;}
+        boolean dateOnly=!hasManual&&link.isEmpty()&&!input.optString("playDate").isEmpty();
+        if((hasManual||dateOnly)&&!session.isEmpty()){
+            try(Cursor found=stage.rawQuery("SELECT id FROM records WHERE module_id=? AND name=? LIMIT 2",new String[]{moduleID,session})){
+                while(found.moveToNext())matches.add(found.getString(0));
+            }
+        }
+        if(matches.size()>1){
+            if(dateOnly)throw new IOException(session+"：存在多个同名场次，无法单独更新日期。");
+            notice("warnings",session+"：存在多个同名场次，保留原文并另存为新场次。");
+        }
+        if(matches.size()==1){
+            String id=matches.get(0);JSONObject record=recordValue(id);
+            if(!"manual".equals(record.optString("sourceType"))||(!link.isEmpty()&&!link.equals(record.optString("link"))))
+                throw new IOException(session+"：同名场次为在线来源或来源不同，请先核对。");
+            if(dateOnly&&"manual".equals(record.optString("dateSource"))&&input.optString("playDate").equals(record.optString("playDate"))){
+                notice("names",moduleName+" / "+record.getString("name"));skipped++;
+                notice("warnings",session+"：日期未变，已保留原文。");return;
+            }
+            record.put("updatedAt",now);
+            if(!input.optString("playDate").isEmpty()){record.put("playDate",input.getString("playDate"));record.put("dateSource","manual");}
+            RecordText encoded=validateCombined(record,hasManual?manual:null,-1);
+            replaceRecordMetadata(id,encoded);
+            if(hasManual)replaceText("records",id,"manual",encoded.manual,encoded.manualBytes);
+            execute("UPDATE records SET changed=1 WHERE id=?",id);
+            updated++;notice("names",moduleName+" / "+record.getString("name"));
+            notice("warnings",record.getString("name")+"：将更新已有同名手动场次"+(hasManual?"正文":"日期")+"，确认后生效。");return;
+        }
         if(!link.isEmpty()&&scalar("SELECT COUNT(*) FROM records WHERE module_id=? AND link=?",moduleID,link)>0){skipped++;notice("warnings",session+"：来源已存在，已跳过。");return;}
         long count=currentModuleCount,ordinal=nextRecordOrdinal;
         JSONObject record=new JSONObject().put("id",UUID.randomUUID().toString()).put("moduleId",moduleID).put("name",session.isEmpty()?"第"+(count+1)+"场":session).put("sequenceNo",count+1).put("sourceType",!link.isEmpty()&&!hasManual?"online":"manual").put("status",!link.isEmpty()&&!hasManual?"pending":"manual").put("dateSource",input.has("playDate")&&!input.getString("playDate").isEmpty()?"manual":"none").put("order",count).put("createdAt",now).put("updatedAt",now);
@@ -610,6 +639,19 @@ final class TableSession implements AutoCloseable {
                 while(rows.moveToNext())applyCandidate(new JSONObject(contentText(rows.getLong(0))),rows.getString(1).equals("T"));
             }
             flushModuleCount();
+            // Check the final staged text once per replacement. Never load the
+            // old bodies for additions, date-only patches or unrelated records.
+            if (updated > 0) {
+                IndexedSnapshot prior = new IndexedSnapshot(database.getReadableDatabase());
+                try (Cursor rows = stage.rawQuery("SELECT id,manual FROM records WHERE original=1 AND changed=1 AND manual IS NOT NULL AND raw_bytes>0", null)) {
+                    while (rows.moveToNext()) {
+                        try (Reader candidateText = new InputStreamReader(content(rows.getLong(1)),
+                                StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT))) {
+                            prior.verifyTableManual(rows.getString(0), candidateText);
+                        }
+                    }
+                }
+            }
             if(timing!=null)timing.put("applyRowsMs",(System.nanoTime()-phase)/1000000.0);phase=System.nanoTime();
             if(namesCount==0)throw new IOException("没有可新增的有效数据。");if(database.revision()!=revision)throw new IOException("表格预览版本已变化。");stage.setTransactionSuccessful();ready=true;
         }catch(OutOfMemoryError error){throw new IOException("当前运行内存不足以完整预览表格；原数据未改变。",error);}

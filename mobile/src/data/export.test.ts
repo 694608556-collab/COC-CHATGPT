@@ -4,12 +4,13 @@ import { searchSample } from '../dev/sample'
 import { unzipSync } from 'fflate'
 import { Document, Packer, Paragraph, TextRun, HeadingLevel } from 'docx'
 describe('日志导出', () => {
-  it('DOCX 保留空行、特殊文字、标题、发言人与图片链接的原有 Word 结构', async () => {
+  it.each([undefined, '2026-12-20'])('DOCX 保留空行、特殊文字、标题、发言人与图片链接的原有 Word 结构（日期 %s）', async (playDate) => {
     const sample = searchSample(),
       module = sample.modules[0]!,
       record = {
         ...sample.records[0]!,
         name: '中文标题',
+        playDate,
         rawContent: {
           parserVersion: 1,
           messages: [
@@ -32,7 +33,7 @@ describe('日志导出', () => {
         sections: [
           {
             children: [
-              new Paragraph({ text: '中文标题', heading: HeadingLevel.HEADING_1, pageBreakBefore: false }),
+              new Paragraph({ text: playDate ? '中文标题 · 2026-12-20' : '中文标题', heading: HeadingLevel.HEADING_1, pageBreakBefore: false }),
               new Paragraph({ children: [new TextRun({ text: '主持人', bold: true })] }),
               new Paragraph({ text: `首行 <&> "$&" '字符'` }),
               new Paragraph({ text: '' }),

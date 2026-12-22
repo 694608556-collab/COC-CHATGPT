@@ -27,9 +27,11 @@ function fixture(transparent = false) {
     const raw = Buffer.alloc(stride),
       filter = y % 5
     for (let x = 0; x < width; x++) {
-      const color = [x & 255, y & 255, (x + y) & 255]
-      raw.set([...color, transparent && !x && !y ? 0 : 255], x * 4)
-      rgb.set(color, y * (width * 3 + 1) + 1 + x * 3)
+      const pixel = y * (width * 3 + 1) + 1 + x * 3
+      raw[x*4] = rgb[pixel] = x & 255
+      raw[x*4+1] = rgb[pixel+1] = y & 255
+      raw[x*4+2] = rgb[pixel+2] = (x+y) & 255
+      raw[x*4+3] = transparent && !x && !y ? 0 : 255
     }
     encoded[y * (stride + 1)] = filter
     for (let at = 0; at < stride; at++) {
@@ -40,9 +42,8 @@ function fixture(transparent = false) {
         pa = Math.abs(p - a),
         pb = Math.abs(p - b),
         pc = Math.abs(p - c)
-      const predictor = [0, a, b, Math.floor((a + b) / 2), pa <= pb && pa <= pc ? a : pb <= pc ? b : c][
-        filter
-      ]!
+      const predictor = filter === 0 ? 0 : filter === 1 ? a : filter === 2 ? b :
+        filter === 3 ? Math.floor((a+b)/2) : pa <= pb && pa <= pc ? a : pb <= pc ? b : c
       encoded[y * (stride + 1) + 1 + at] = raw[at]! - predictor
     }
     previous = raw

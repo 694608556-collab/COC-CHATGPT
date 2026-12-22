@@ -1,3 +1,4 @@
+import { sameSeaLog } from '../../../src/shared/sea-source'
 import { z } from 'zod'
 import { unzipSync } from 'fflate'
 import { addStreamBytes } from './stream-json'
@@ -68,8 +69,8 @@ export function validateBackupRecord(value: unknown): SessionRecord {
   if (
     record.sourceType === 'online' &&
     record.rawContent &&
-    ((record.cacheSourceUrl && record.cacheSourceUrl !== record.link) ||
-      (record.rawContent.sourceUrl && record.rawContent.sourceUrl !== record.link))
+    ((record.cacheSourceUrl && !sameSeaLog(record.cacheSourceUrl,record.link)) ||
+      (record.rawContent.sourceUrl && !sameSeaLog(record.rawContent.sourceUrl,record.link)))
   )
     throw new Error('正文来源与场次链接不匹配。')
   return record
@@ -309,8 +310,8 @@ async function validateParsedSnapshot(
       (r) =>
         r.sourceType === 'online' &&
         r.rawContent &&
-        ((r.cacheSourceUrl && r.cacheSourceUrl !== r.link) ||
-          (r.rawContent.sourceUrl && r.rawContent.sourceUrl !== r.link))
+        ((r.cacheSourceUrl && !sameSeaLog(r.cacheSourceUrl,r.link)) ||
+          (r.rawContent.sourceUrl && !sameSeaLog(r.rawContent.sourceUrl,r.link)))
     )
   )
     throw new Error('正文来源与场次链接不匹配。')
@@ -376,6 +377,7 @@ async function validateParsedSnapshot(
             doc: 'application/msword',
             docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
             pdf: 'application/pdf',
+            png: 'image/png',
             csv: 'text/csv',
             xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
           } as Record<string, string>

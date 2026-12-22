@@ -74,17 +74,16 @@ final class EntityEdits {
             (value.has("previousStatus") && !Arrays.asList("pending","valid","invalid","fetch_failed","manual").contains(value.getString("previousStatus")))) throw new IllegalArgumentException("场次字段或关联不合法。");
         double sequence = value.getDouble("sequenceNo"); if (sequence < 0 || sequence != Math.floor(sequence)) throw new IllegalArgumentException("场次序号须为非负整数。");
         JSONObject before = old == null ? null : RecordOverlay.metadata(old);
-        boolean unchanged = before != null && source.equals(before.getString("sourceType")) && value.optString("link").equals(before.optString("link"));
+        String link = value.optString("link");
+        boolean unchanged = before != null && source.equals(before.getString("sourceType"))
+                && (link.equals(before.optString("link")) || ("online".equals(source)
+                && SeaSource.same(link, before.optString("link"))));
         if ("online".equals(source)) {
-            if (!unchanged) {
-                java.net.URI uri = new java.net.URI(value.optString("link"));
-                String query = uri.getRawQuery(); boolean key = false;
-                if (query != null) for (String part : query.split("&")) { String[] pair = part.split("=",2); if ("key".equals(java.net.URLDecoder.decode(pair[0],"UTF-8")) && pair.length == 2 && !java.net.URLDecoder.decode(pair[1],"UTF-8").isEmpty()) key = true; }
-                if (!"log.weizaima.com".equals(uri.getHost()) || !Arrays.asList("http","https").contains(uri.getScheme()) || uri.getUserInfo() != null || uri.getPort() != -1 || !key) throw new IllegalArgumentException("请输入包含 key 参数的完整海豹日志网址。");
-            }
+            if (!unchanged && SeaSource.identity(link) == null)
+                throw new IllegalArgumentException("请输入包含 key 参数的完整海豹日志网址。");
             for (Map.Entry<String,Map<String,String>> row : rows.entrySet()) {
                 JSONObject metadata = RecordOverlay.metadata(row.getValue());
-                if (!id.equals(row.getKey()) && value.getString("moduleId").equals(metadata.getString("moduleId")) && value.optString("link").equals(metadata.optString("link"))) throw new IllegalArgumentException("同一模组已有此来源链接。");
+                if (!id.equals(row.getKey()) && value.getString("moduleId").equals(metadata.getString("moduleId")) && SeaSource.same(link, metadata.optString("link"))) throw new IllegalArgumentException("同一模组已有此来源链接。");
             }
             value.remove("manualContent");
         }

@@ -1,51 +1,16 @@
+import { seaMessageIds } from './sea-message'
 import { createHash } from 'node:crypto'
 import type { LogMessage, NormalizedLog, RecordStatus } from './types'
 export { applyLogFilters } from './log-filter'
 
-export const SEA_LOG_HOST = 'log.weizaima.com'
-export const SEA_API_HOST = 'dice-api.weizaima.com'
-export const SEA_PARSER_VERSION = 1
-
-export interface ParsedSeaLogUrl {
-  normalizedUrl: string
-  key: string
-  password?: string
-}
+export * from './sea-source'
+export const SEA_PARSER_VERSION = 2
 
 export interface ProbeResult {
   status: RecordStatus
   log?: NormalizedLog
   playDate?: string
   error?: string
-}
-
-export function parseSeaLogUrl(value: string): ParsedSeaLogUrl {
-  if (!/^https?:\/\//i.test(value.trim())) {
-    throw new Error('请输入包含 http:// 或 https:// 的完整海豹日志网址')
-  }
-  const url = new URL(value.trim())
-  if (!['http:', 'https:'].includes(url.protocol)) throw new Error('仅支持 HTTP 或 HTTPS 链接')
-  if (url.hostname.toLowerCase() !== SEA_LOG_HOST) throw new Error('仅支持 log.weizaima.com 的日志链接')
-  if (url.username || url.password || url.port) throw new Error('链接不能包含用户名、密码或自定义端口')
-  const key = url.searchParams.get('key')?.trim()
-  if (!key) throw new Error('链接缺少 key 参数')
-  const password = decodeURIComponent(url.hash.replace(/^#/, '')).trim() || undefined
-  return { normalizedUrl: url.toString(), key, password }
-}
-
-export function isAllowedSeaRedirect(value: string): boolean {
-  try {
-    const url = new URL(value)
-    return (
-      url.protocol === 'https:' &&
-      [SEA_LOG_HOST, SEA_API_HOST].includes(url.hostname.toLowerCase()) &&
-      !url.username &&
-      !url.password &&
-      !url.port
-    )
-  } catch {
-    return false
-  }
 }
 
 function firstValue(source: Record<string, unknown>, names: string[]): unknown {
@@ -92,6 +57,7 @@ function isAllowedAssetUrl(value: string): boolean {
 
 export function normalizeSeaResponse(payload: unknown, sourceUrl?: string): NormalizedLog {
   const rows = locateMessageArray(payload)
+  const ids = seaMessageIds(rows)
   const messages: LogMessage[] = rows.flatMap((item, index) => {
     if (!item || typeof item !== 'object') return []
     const source = item as Record<string, unknown>
@@ -107,7 +73,7 @@ export function normalizeSeaResponse(payload: unknown, sourceUrl?: string): Norm
       /^\s*[（(【[]?ooc[）)】\]]?/i.test(text)
     return [
       {
-        id: asText(firstValue(source, ['id', 'messageId', 'uuid'])) || `message-${index + 1}`,
+        id: ids[index]!,
         order: index,
         timestamp: normalizeTimestamp(
           firstValue(source, ['timestamp', 'time', 'createdAt', 'datetime', 'date'])
@@ -176,14 +142,8 @@ export function classifyProbe(input: {
 }): RecordStatus {
   if (input.timedOut || input.networkError) return 'fetch_failed'
   if (input.httpStatus === 404 || input.httpStatus === 410) return 'invalid'
-  if (input.httpStatus && input.httpStatus >= 500) return 'fetch_failed'
+  if (input.httpStatus && (input.httpStatus >= 500 || [408, 425, 429].includes(input.httpStatus)))
+    return 'fetch_failed'
   if (input.httpStatus && input.httpStatus >= 400) return 'invalid'
   return input.parsed ? 'valid' : 'invalid'
-}
-
-export function buildSeaApiUrl(parsed: ParsedSeaLogUrl): string {
-  const url = new URL('https://dice-api.weizaima.com/dice/api/load_data')
-  url.searchParams.set('key', parsed.key)
-  if (parsed.password) url.searchParams.set('password', parsed.password)
-  return url.toString()
 }

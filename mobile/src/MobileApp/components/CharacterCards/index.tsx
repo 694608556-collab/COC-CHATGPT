@@ -1,3 +1,4 @@
+import { CharacterImageButton, useCharacterImage } from './CharacterImageButton'
 import type { CharacterData, Edition, ModuleRecord } from '../../../../../src/shared/types'
 import { skillFinal } from '../../../../../src/shared/coc-rules'
 import { GestureRow } from '../GestureRow'
@@ -16,11 +17,23 @@ export function CharacterCards(props: {
   onNew(edition: Edition): void
   onImport(): void
   selected: string
+  pickingImage: boolean
+  onPickImage(active: boolean): void
+  largeType: boolean
   onSelect(id: string): void
+  onShowLife?(id: string): void
   onDelete(id: string): void
   busy: boolean
 }) {
   const itemLayout = useItemLayout()
+  const { drawing, draw, notice } = useCharacterImage(props.modules)
+  const choosing = props.pickingImage && props.characters.length > 0
+  const locked = props.busy || drawing
+  async function chooseCard(card: CharacterData) {
+    if (!choosing || locked) return
+    await draw(card)
+    props.onPickImage(false)
+  }
   function moduleNames(c: CharacterData) {
     const ids = new Set([...c.moduleIds, ...(c.moduleId ? [c.moduleId] : [])])
     return (
@@ -36,26 +49,50 @@ export function CharacterCards(props: {
   if (!character)
     return (
       <>
-        <div className="edit-actions">
-          <button disabled={props.busy} onClick={() => props.onNew(6)}>
-            新建六版角色
+        <div className="edit-actions card-new-actions" data-large-type={props.largeType || undefined}>
+          <button
+            type="button"
+            aria-label="新建六版角色"
+            disabled={locked || choosing}
+            onClick={() => props.onNew(6)}
+          >
+            新建六版<span>角色</span>
           </button>
-          <button disabled={props.busy} onClick={() => props.onNew(7)}>
-            新建七版角色
+          <button
+            type="button"
+            aria-label="新建七版角色"
+            disabled={locked || choosing}
+            onClick={() => props.onNew(7)}
+          >
+            新建七版<span>角色</span>
           </button>
-          <button disabled={props.busy} onClick={props.onImport}>
-            导入七版角色卡
+          <button
+            type="button"
+            aria-label="导入七版角色卡"
+            disabled={locked || choosing}
+            onClick={props.onImport}
+          >
+            导入七版<span>角色卡</span>
+          </button>
+          <button
+            type="button"
+            className="card-image-button"
+            aria-pressed={choosing}
+            disabled={locked || !props.characters.length}
+            onClick={() => props.onPickImage(!choosing)}
+          >
+            {drawing ? '正在生成' : choosing ? '取消选择' : '生成长图'}
           </button>
         </div>
-        {props.characters.map((c) => (
-          <GestureRow
-            key={c.id}
-            id={c.id}
-            label={'角色卡 ' + (c.basic.name || '未命名角色')}
-            disabled={props.busy}
-            onDelete={() => props.onDelete(c.id)}
-          >
-            <button className="record-card" onClick={() => setSelected(c.id)}>
+        {notice}
+        {choosing && (
+          <p className="card-selection-hint" role="status">
+            {drawing ? '正在生成角色卡长图…' : '点选一张角色卡生成长图'}
+          </p>
+        )}
+        {props.characters.map((c) => {
+          const contents = (
+            <>
               <strong className="character-title">
                 {c.basic.name || '未命名角色'}
                 <span className="character-modules" aria-label="关联模组">
@@ -67,9 +104,35 @@ export function CharacterCards(props: {
                 {c.edition} 版 · {c.basic.occupation || '职业未填写'} ·{' '}
                 {c.basic.age ? c.basic.age + ' 岁' : '年龄未填写'}
               </span>
-            </button>
-          </GestureRow>
-        ))}
+            </>
+          )
+          // Selection is read-only. Avoid even mounting the row's swipe-to-delete control.
+          if (choosing)
+            return (
+              <button
+                key={c.id}
+                type="button"
+                className="record-card card-image-choice"
+                disabled={locked}
+                onClick={() => void chooseCard(c)}
+              >
+                {contents}
+              </button>
+            )
+          return (
+            <GestureRow
+              key={c.id}
+              id={c.id}
+              label={'角色卡 ' + (c.basic.name || '未命名角色')}
+              disabled={props.busy}
+              onDelete={() => props.onDelete(c.id)}
+            >
+              <button className="record-card" onClick={() => setSelected(c.id)}>
+                {contents}
+              </button>
+            </GestureRow>
+          )
+        })}
         {!props.characters.length && (
           <section className="panel empty">
             <h2>暂无角色卡</h2>
@@ -80,22 +143,35 @@ export function CharacterCards(props: {
     )
   return (
     <>
-      <div className="edit-actions">
-        <button onClick={() => setSelected('')}>返回角色列表</button>
-        <button disabled={props.busy} onClick={() => props.onEdit(character)}>
-          编辑角色卡
-        </button>
+      <div className="card-commands">
+        <div className="card-pair">
+          <button onClick={() => setSelected('')}>返回角色列表</button>
+          <button disabled={props.busy} onClick={() => props.onEdit(character)}>
+            编辑角色卡
+          </button>
+        </div>
+        <div className="card-pair">
+          <CharacterImageButton card={character} modules={props.modules} disabled={props.busy} />
+          <span className="card-edition">{character.edition === 7 ? '第七版' : '第六版'}</span>
+        </div>
       </div>
       <section className="panel">
-        <h2 className="character-title">
-          {character.basic.name || '未命名角色'}
-          <span className="character-modules" aria-label="关联模组">
-            {' '}
-            · {moduleNames(character)}
-          </span>
-        </h2>
+        <div className="character-detail-heading">
+          <h2 className="character-title">
+            {character.basic.name || '未命名角色'}
+            <span className="character-modules" aria-label="关联模组">
+              {' '}
+              · {moduleNames(character)}
+            </span>
+          </h2>
+          {props.onShowLife && (
+            <button type="button" disabled={locked} onClick={() => props.onShowLife?.(character.id)}>
+              调查员生涯
+            </button>
+          )}
+        </div>
         <p>
-          {character.edition} 版 · {character.basic.occupation || '职业未填写'} ·{' '}
+          {character.basic.occupation || '职业未填写'} ·{' '}
           {character.basic.age ? character.basic.age + ' 岁' : '年龄未填写'}
         </p>
         <dl className="details character-basic">

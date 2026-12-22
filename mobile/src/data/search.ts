@@ -1,5 +1,6 @@
 import type { FilterPreset, SessionRecord } from '../../../src/shared/types'
 import { applyLogFilters, plainMessages } from '../../../src/shared/log-filter'
+import { tableManualView } from './table-manual'
 
 /** 构造字面、不区分大小写的查询；空白查询不命中。
  * @param query 用户输入，匹配前去除首尾空白。
@@ -116,7 +117,8 @@ export function searchExcerpt(text: string, query: string): string {
 
 /** 模组搜索与阅读器使用同一份过滤、手动分行和定位索引。 */
 export function recordMessages(record: SessionRecord, preset: FilterPreset) {
-  return record.rawContent
-    ? applyLogFilters(record.rawContent, preset)
+  const parsed = tableManualView(record).rawContent
+  return parsed
+    ? applyLogFilters(parsed, preset)
     : plainMessages(record.manualContent ?? '', preset)
 }

@@ -139,6 +139,10 @@ test('最近保存灰色 × 只关闭显示，已导出的文件与归档登记�
   await ready(page)
   await page.locator('[data-drag-id="demo-manual"] .record-card').click()
   await page.getByRole('button', { name: '导出 TXT', exact: true }).click()
+  await page
+    .getByRole('dialog', { name: '导出正文', exact: true })
+    .getByRole('button', { name: '保存导出文件', exact: true })
+    .click()
   await expect(page.getByText(/最近保存：/)).toBeVisible()
   await page.getByRole('button', { name: '刷新测试文件列表', exact: true }).click()
   await expect(page.getByText('测试文件（1）', { exact: true })).toBeVisible()
@@ -155,6 +159,10 @@ test('最近保存出现回顶部，点击重计三秒后渐隐，原文件仍�
   await exportButton.scrollIntoViewIfNeeded()
   await page.clock.install()
   await exportButton.click()
+  await page
+    .getByRole('dialog', { name: '导出正文', exact: true })
+    .getByRole('button', { name: '保存导出文件', exact: true })
+    .click()
   const notice = page.locator('.recent-saved')
   await expect(notice).toBeVisible()
   await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0)

@@ -73,17 +73,16 @@ export function pdfImageFromPng(png: Uint8Array): PdfPngImage {
     bytes.set(chunk, offset)
     offset += chunk.length
   }
-  const decoded = checkedScanlines(bytes, colorType === 2 ? 3 : 4)
-  if (colorType === 2) return { bytes }
-  return { bytes: opaqueRgba(decoded) }
+  const rgb = checkedScanlines(bytes, colorType === 2 ? 3 : 4)
+  return { bytes: rgb ? zlibSync(rgb, {level: 6}) : bytes }
 }
 
 /** Validate the complete zlib envelope, DEFLATE ending, Adler checksum and PNG row geometry.
  * @param compressed All concatenated IDAT bytes, including the zlib header and checksum.
  * @param channels RGB or RGBA bytes per pixel of the fixed application canvas.
- * @returns Exactly the complete filtered scanlines; malformed input never reaches PDF publication.
+ * @returns Converted RGB scanlines for RGBA, or undefined when the original RGB stream is reusable.
  */
-function checkedScanlines(compressed: Uint8Array, channels: 3 | 4): Uint8Array {
+function checkedScanlines(compressed: Uint8Array, channels: 3 | 4): Uint8Array | undefined {
   if (
     compressed.length < 6 ||
     (compressed[0]! & 15) !== 8 ||
@@ -93,15 +92,27 @@ function checkedScanlines(compressed: Uint8Array, channels: 3 | 4): Uint8Array {
   )
     throw new Error('PDF 页面压缩格式无效。')
   const rowBytes = 1754 * channels + 1
-  const decoded = new Uint8Array(rowBytes * 1240)
+  const bytesExpected = rowBytes * 1240
+  const line = new Uint8Array(rowBytes)
+  const rgb = channels === 4 ? new Uint8Array((1754 * 3 + 1) * 1240) : undefined
   let received = 0,
     complete = false,
     a = 1,
     b = 0
   const inflater = new Inflate((chunk, final) => {
-    if (chunk.length > decoded.length - received) throw new Error('PDF 页面像素长度不符。')
-    decoded.set(chunk, received)
-    received += chunk.length
+    if (chunk.length > bytesExpected - received) throw new Error('PDF 页面像素长度不符。')
+    // Finish and validate each scanline immediately. Never retain a full decoded RGBA page.
+    for (let offset = 0; offset < chunk.length;) {
+      const at = received % rowBytes
+      const count = Math.min(rowBytes - at, chunk.length - offset)
+      if (at === 0 && chunk[offset]! > 4) throw new Error('PDF 页面过滤格式无效。')
+      if (rgb) {
+        line.set(chunk.subarray(offset, offset + count), at)
+        if (at + count === rowBytes) opaqueRow(line, rgb, Math.floor(received / rowBytes))
+      }
+      offset += count
+      received += count
+    }
     // RFC 1950's 5552-byte blocks keep the sums exact without a modulus per byte.
     for (let start = 0; start < chunk.length; start += 5552) {
       const end = Math.min(start + 5552, chunk.length)
@@ -121,7 +132,7 @@ function checkedScanlines(compressed: Uint8Array, channels: 3 | 4): Uint8Array {
   const state = inflater as unknown as { s: { f?: number; l?: unknown; p: number }; p: Uint8Array }
   if (
     !complete ||
-    received !== decoded.length ||
+    received !== bytesExpected ||
     !state.s.f ||
     state.s.l ||
     state.p.length !== Math.ceil(state.s.p / 8)
@@ -131,22 +142,13 @@ function checkedScanlines(compressed: Uint8Array, channels: 3 | 4): Uint8Array {
     compressed.length - 4
   )
   if (((b << 16) | a) >>> 0 !== checksum) throw new Error('PDF 页面压缩校验失败。')
-  for (let at = 0; at < decoded.length; at += rowBytes)
-    if (decoded[at]! > 4) throw new Error('PDF 页面过滤格式无效。')
-  return decoded
+  return rgb
 }
 
-/** @param decoded A complete, validated native eight-bit RGBA filtered scanline stream.
- * @returns Lossless RGB scanlines with PNG predictor rows. Runs in the export Worker.
- * Only the alpha channel is removed, after every pixel proves fully opaque.
- */
-function opaqueRgba(decoded: Uint8Array): Uint8Array {
-  const width = 1754,
-    height = 1240,
-    stride = width * 4
-  const rgb = new Uint8Array((width * 3 + 1) * height)
-  for (let y = 0; y < height; y++) {
-    const filter = decoded[y * (stride + 1)]!
+/** Validate every alpha before publishing a row, including first, penultimate and last pixel. */
+function opaqueRow(decoded: Uint8Array, rgb: Uint8Array, y: number) {
+    const width = 1754, stride = width * 4
+    const filter = decoded[0]!
     let destination = y * (width * 3 + 1)
     rgb[destination++] = filter
     // PNG predictors never mix channels: RGB residuals remain byte-identical when
@@ -156,7 +158,7 @@ function opaqueRgba(decoded: Uint8Array): Uint8Array {
     const firstPredictor = filter === 0 || filter === 1 ? 0 : filter === 3 ? above >>> 1 : above
     const followingPredictor =
       filter === 0 ? 0 : filter === 2 ? above : filter === 3 ? (255 + above) >>> 1 : 255
-    const first = y * (stride + 1) + 1
+    const first = 1
     if (decoded[first + 3] !== ((255 - firstPredictor) & 255))
       throw new Error('PDF 页面并非全不透明，未保存文件。')
     const expectedAlpha = (255 - followingPredictor) & 255
@@ -167,8 +169,6 @@ function opaqueRgba(decoded: Uint8Array): Uint8Array {
       rgb[destination++] = decoded[at + 1]!
       rgb[destination++] = decoded[at + 2]!
     }
-  }
-  return zlibSync(rgb, { level: 6 })
 }
 
 /** Read-only image conversion job; contains no file paths or publication permission. */

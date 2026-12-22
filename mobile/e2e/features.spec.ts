@@ -16,7 +16,7 @@ async function ready(page: import('@playwright/test').Page) {
 test('设置统计、导航 SVG、完整角色编辑、关联及删除清理', async ({ page }) => {
   await ready(page)
   await expect(page.getByRole('region', { name: '数据统计' })).toHaveCount(0)
-  await expect(page.locator('.bottom-nav svg')).toHaveCount(3)
+  await expect(page.locator('.bottom-nav svg')).toHaveCount(4)
   await page.getByRole('button', { name: '数据与设置', exact: true }).click()
   await expect(page.getByRole('region', { name: '数据统计' })).toContainText('4')
   await page.getByRole('button', { name: '角色卡', exact: true }).click()
@@ -73,43 +73,34 @@ test('设置统计、导航 SVG、完整角色编辑、关联及删除清理', a
 test('海豹压缩协议获取、失败保留正文、自动备份和多格式文件', async ({ page }) => {
   const errors: string[] = []
   page.on('pageerror', (e) => errors.push(e.message))
+  const requests = await mockSea(page)
+  const expectedUrl = seaApi + '?key=browser-contract-test'
   await ready(page)
   await expandModules(page)
   await page.getByRole('button', { name: '新增在线场次' }).first().click()
+  await expect(page.getByRole('checkbox', { name: '保存时联网获取完整正文' })).toBeChecked()
   await page.getByLabel('场次名称', { exact: true }).fill('网络契约测试')
   await page
     .getByLabel('海豹日志链接', { exact: true })
     .fill('https://log.weizaima.com/?key=browser-contract-test')
+  expect(requests).toEqual([])
   await page.getByRole('button', { name: '保存修改', exact: true }).click()
   await expandModules(page)
-  await page.getByRole('button', { name: /雾港调查.*网络契约测试/ }).click()
-  let fail = false
-  await page.route('**/_logbook/sea?*', (route) => {
-    const url = new URL(route.request().url())
-    expect(url.searchParams.get('url')).toContain('key=browser-contract-test')
-    const payload = {
-      data: Buffer.from(
-        zlibSync(
-          new TextEncoder().encode(
-            JSON.stringify({ messages: [{ nickname: '公开主持人', content: '通过网络边界获取的中文正文' }] })
-          )
-        )
-      ).toString('base64')
-    }
-    return route.fulfill({
-      json: {
-        status: fail ? 503 : 200,
-        url: 'https://dice-api.weizaima.com/dice/api/load_data',
-        text: JSON.stringify(payload)
-      }
-    })
-  })
+  const record = page.getByRole('button', { name: /雾港调查.*网络契约测试/ })
+  await expect(record).toContainText('正文已保存')
+  await record.click()
+  await expect(page.getByText('保存时自动获取的中文正文', { exact: true })).toBeVisible()
+  expect(requests).toEqual([expectedUrl])
+
   await page.getByRole('button', { name: '获取/刷新正文' }).click()
   await expect(page.getByText('通过网络边界获取的中文正文', { exact: true })).toBeVisible()
-  fail = true
+  await expect(page.getByText('保存时自动获取的中文正文', { exact: true })).toHaveCount(0)
+  expect(requests).toEqual([expectedUrl, expectedUrl])
   await page.getByRole('button', { name: '获取/刷新正文' }).click()
   await expect(page.getByText('通过网络边界获取的中文正文', { exact: true })).toBeVisible()
   await expect(page.getByRole('alert')).toContainText('1 个失败')
+  expect(requests).toEqual([expectedUrl, expectedUrl, expectedUrl])
+  await expect(page.getByText('失败响应不得覆盖已保存正文', { exact: true })).toHaveCount(0)
   await page.getByRole('button', { name: '关闭错误提示' }).click()
   await expect(page.getByText('通过网络边界获取的中文正文', { exact: true })).toBeVisible()
   for (const format of ['raw', 'doc', 'dialogue-doc', 'docx', 'pdf']) {
@@ -141,7 +132,9 @@ test('海豹压缩协议获取、失败保留正文、自动备份和多格式�
   const docxDownload = page.waitForEvent('download')
   await page.getByRole('button', { name: '日期未知雾港调查（公开测试）网络契约测试.docx', exact: true }).click()
   const docx = await readFile((await (await docxDownload).path())!)
-  expect(new TextDecoder().decode(unzipSync(docx)['word/document.xml'])).toContain('中文正文')
+  const documentXml = new TextDecoder().decode(unzipSync(docx)['word/document.xml'])
+  expect(documentXml).toContain('通过网络边界获取的中文正文')
+  expect(documentXml).not.toContain('失败响应不得覆盖已保存正文')
   await page.getByRole('button', { name: '数据与设置', exact: true }).click()
   await page.clock.install()
   await page.getByLabel('启用自动备份').check()
@@ -160,6 +153,7 @@ test('海豹压缩协议获取、失败保留正文、自动备份和多格式�
   await expect(page.getByRole('button', { name: /打开 COC跑团记录\d{8}\.xlsx/ })).toBeVisible()
   await page.getByRole('button', { name: '保存含归档 ZIP 备份', exact: true }).click()
   await expect(page.getByRole('status')).toContainText('.zip')
+  expect(requests).toEqual([expectedUrl, expectedUrl, expectedUrl])
   expect(errors).toEqual([])
 })
 
@@ -186,4 +180,93 @@ test('表格预览追加与返回键保护未保存编辑', async ({ page }) => 
   await page.getByLabel('场次名称', { exact: true }).fill('应丢弃')
   await page.getByRole('button', { name: '测试系统返回键' }).click()
   await expect(page.getByRole('heading', { name: '表格场次', exact: true })).toBeVisible()
+})
+
+const seaApi = 'https://dice-api.weizaima.com/dice/api/load_data'
+
+/** 保存和刷新返回不同内容，第三次故意失败。所有海豹请求均在浏览器内完成。 */
+async function mockSea(page: import('@playwright/test').Page) {
+  const requests: string[] = []
+  const external = (url: URL) =>
+    /^https?:$/.test(url.protocol) && !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)
+  await page.route((url) => external(url) || url.pathname === '/_logbook/sea', (route) => {
+    const url = new URL(route.request().url())
+    if (external(url)) {
+      requests.push('意外的外站请求')
+      return route.abort('blockedbyclient')
+    }
+    requests.push(url.searchParams.get('url') ?? '')
+    const content = ['保存时自动获取的中文正文', '通过网络边界获取的中文正文'][requests.length - 1]
+      ?? '失败响应不得覆盖已保存正文'
+    const log = JSON.stringify({ messages: [{ nickname: '公开主持人', content }] })
+    const data = Buffer.from(zlibSync(new TextEncoder().encode(log))).toString('base64')
+    return route.fulfill({
+      json: { status: requests.length >= 3 ? 503 : 200, url: seaApi, text: JSON.stringify({ data }) }
+    })
+  })
+  return requests
+}
+
+test('取消联网只存链接，编辑已有场次不自动获取，下一场重新默认勾选', async ({ page }) => {
+  const requests = await mockSea(page)
+  await ready(page)
+  await expandModules(page)
+  const add = page.getByRole('button', { name: '新增在线场次', exact: true }).first()
+  const box = page.getByRole('checkbox', { name: '保存时联网获取完整正文', exact: true })
+  const name = page.getByLabel('场次名称', { exact: true })
+  const link = page.getByLabel('海豹日志链接', { exact: true })
+  const save = page.getByRole('button', { name: '保存修改', exact: true })
+  const firstUrl = 'https://log.weizaima.com/?key=browser-link-only'
+  await add.click()
+  await expect(box).toBeChecked()
+  await box.uncheck()
+  await name.fill('仅存链接')
+  await link.fill(firstUrl)
+  await expect(box).not.toBeChecked()
+  await save.click()
+  await expandModules(page)
+  const first = page.getByRole('button', { name: /雾港调查.*仅存链接/ })
+  await expect(first).toContainText('缺少正文')
+  await first.click()
+  await expect(page.locator('.source-link')).toContainText(firstUrl)
+  await expect(page.getByRole('button', { name: '导出 TXT', exact: true })).toBeDisabled()
+  expect(requests).toEqual([])
+
+  await page.getByRole('button', { name: '编辑场次', exact: true }).click()
+  await expect(link).toHaveValue(firstUrl)
+  await expect(box).toHaveCount(0)
+  await name.fill('编辑后仅存链接')
+  await save.click()
+  await expandModules(page)
+  const edited = page.getByRole('button', { name: /雾港调查.*编辑后仅存链接/ })
+  await expect(edited).toContainText('缺少正文')
+  await add.click()
+  await expect(box).toBeChecked()
+  await name.fill('下一场自动获取')
+  await link.fill('https://log.weizaima.com/?key=browser-next')
+  expect(requests).toEqual([])
+  await save.click()
+  await expandModules(page)
+  const next = page.getByRole('button', { name: /雾港调查.*下一场自动获取/ })
+  await expect(next).toContainText('正文已保存')
+  await expect(edited).toContainText('缺少正文')
+  await next.click()
+  await expect(page.getByText('保存时自动获取的中文正文', { exact: true })).toBeVisible()
+  expect(requests).toEqual([seaApi + '?key=browser-next'])
+})
+
+test('新建手动场次不显示联网选项，保存和阅读均不请求海豹', async ({ page }) => {
+  const requests = await mockSea(page)
+  await ready(page)
+  await expandModules(page)
+  await page.getByRole('button', { name: '新增手动场次', exact: true }).first().click()
+  await page.getByLabel('场次名称', { exact: true }).fill('手动离线记录')
+  await page.getByLabel('手动正文', { exact: true }).fill('本场只使用手动输入的公开正文。')
+  await expect(page.getByRole('checkbox', { name: '保存时联网获取完整正文' })).toHaveCount(0)
+  await page.getByRole('button', { name: '保存修改', exact: true }).click()
+  await expandModules(page)
+  await page.getByRole('button', { name: /雾港调查.*手动离线记录/ }).click()
+  await expect(page.getByText('本场只使用手动输入的公开正文。', { exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: '获取/刷新正文' })).toHaveCount(0)
+  expect(requests).toEqual([])
 })

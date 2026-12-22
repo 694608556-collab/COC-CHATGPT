@@ -1,7 +1,7 @@
 import { addStreamBytes } from './stream-json'
 import { Unzlib } from 'fflate'
 import { decodeBase64, encodeUtf8 } from './bytes'
-import { normalizeSeaResponse } from './sea-parser'
+import { checkSeaEncoding, normalizeSeaResponse } from './sea-parser'
 import type { NormalizedLog } from '../../../src/shared/types'
 
 /**
@@ -12,6 +12,7 @@ import type { NormalizedLog } from '../../../src/shared/types'
  */
 export async function decodeSeaResponse(text: string, sourceUrl?: string): Promise<NormalizedLog> {
   let payload: unknown = JSON.parse(text)
+  checkSeaEncoding(payload)
   if (
     payload &&
     typeof payload === 'object' &&
@@ -32,7 +33,9 @@ export async function decodeSeaResponse(text: string, sourceUrl?: string): Promi
       bytes.set(chunk, offset)
       offset += chunk.length
     }
-    payload = { ...payload, ...JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)) }
+    const data: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes))
+    if (!data || typeof data !== 'object') throw new Error('日志压缩包中没有正文')
+    payload = { ...payload, data }
   }
   const log = normalizeSeaResponse(payload, sourceUrl)
   const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', encodeUtf8(JSON.stringify(payload))))

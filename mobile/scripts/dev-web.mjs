@@ -44,7 +44,14 @@ const proxy = http.createServer(async (request, response) => {
         return
       }
       let url = new URL(address.searchParams.get('url') || '')
-      if (url.origin !== 'https://dice-api.weizaima.com' || url.pathname !== '/dice/api/load_data')
+      const legacy = url.origin === 'https://log-api.dice.zone' && url.pathname === '/api/dice/load_data'
+      const hosts = legacy
+        ? ['log-api.dice.zone', 'log.dice.zone']
+        : ['dice-api.weizaima.com', 'log.weizaima.com']
+      if (
+        !legacy &&
+        (url.origin !== 'https://dice-api.weizaima.com' || url.pathname !== '/dice/api/load_data')
+      )
         throw new Error('Unsupported address')
       const controller = new AbortController()
       const timer = setTimeout(() => controller.abort(), 20000)
@@ -53,7 +60,7 @@ const proxy = http.createServer(async (request, response) => {
         for (let redirect = 0; redirect < 4; redirect++) {
           if (
             url.protocol !== 'https:' ||
-            !['dice-api.weizaima.com', 'log.weizaima.com'].includes(url.hostname) ||
+            !hosts.includes(url.hostname) ||
             url.username ||
             url.password ||
             url.port

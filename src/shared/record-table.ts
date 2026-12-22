@@ -160,7 +160,7 @@ export function previewRecordImport(workbook: WorkbookGrid): ImportPreviewRow[] 
       for (const [column, target] of mapping) row[target] = String(values[column] ?? '').trim()
       if (!row.sessionName && !row.link) return []
       if (!row.moduleName) row.warnings.push('缺少模组名')
-      if (row.link && !/^https?:\/\/log\.weizaima\.com\//i.test(row.link))
+      if (row.link && !/^https?:\/\/log\.(?:weizaima\.com|dice\.zone)\//i.test(row.link))
         row.warnings.push('链接不是完整海豹网址')
       if (!row.sessionName) row.warnings.push('缺少场次名，将在导入时自动生成')
       return [row]

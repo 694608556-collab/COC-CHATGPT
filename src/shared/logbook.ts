@@ -39,7 +39,7 @@ export type LogAction =
   | { kind: 'edit'; id: string; text: string; name: string; scope: 'one' | Scope }
   | { kind: 'delete' | 'undelete'; id: string }
   | { kind: 'restore' }
-  | { kind: 'parse'; format: ManualFormat; ids: string[] }
+  | { kind: 'parse'; format: ManualFormat; ids: string[]; names?: string[] }
 
 function revision(m: LogMessage): Revision {
   const previous = revisionOf(m)
@@ -238,7 +238,7 @@ export function applyLogAction(
       if (!ids.has(r.id)) return r
       if (r.sourceType !== 'manual' || r.manualContent === undefined) stale()
       if (hasLogEdits(r)) throw new Error('本场已整理或编辑过，请先备份并恢复原始正文再重新解析。')
-      const prepared = prepareManual({ ...r, rawContent: undefined }, action.format)
+      const prepared = prepareManual({ ...r, rawContent: undefined }, action.format, action.names)
       if (!prepared.rawContent && action.format === 'auto')
         throw new Error('无法可靠识别此场次，请先预览并选择正文格式。')
       return reconcileLog(prepared, undefined, sources, rules)

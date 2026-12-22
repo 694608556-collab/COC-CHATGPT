@@ -95,6 +95,7 @@ export interface FilterPreset {
   hideEmpty?: boolean
   hideStickers?: boolean
   hideSystem?: boolean
+  simplifyRolls?: boolean
   mergeConsecutive?: boolean
   hideDiceCommands: boolean
   hideImages: boolean

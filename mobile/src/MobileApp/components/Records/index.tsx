@@ -1,3 +1,4 @@
+import { useTapPair } from '../../useTapPair'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { MODULE_PLAY_STATUS_LABELS } from '../../../../../src/shared/types'
 import type { ModuleRecord, SessionRecord } from '../../../../../src/shared/types'
@@ -77,6 +78,7 @@ export function Records(props: {
   }, [props.returnRecordId])
   const [selected, setSelected] = useState<string[]>([])
   const [selecting, setSelecting] = useState(false)
+  const taps = useTapPair()
   const collapseTimers = useRef(new Map<string, ReturnType<typeof setTimeout>>())
   useEffect(
     () => () => {
@@ -118,7 +120,7 @@ export function Records(props: {
         <button disabled={props.busy} onClick={props.onNewModule}>
           新增模组
         </button>
-        <button disabled={props.busy} onClick={props.onBatchCheck}>
+        <button disabled={props.busy} onClick={() => props.onBatchCheck()}>
           批量检测
         </button>
       </div>
@@ -151,9 +153,15 @@ export function Records(props: {
                 data-module-toggle
                 aria-expanded={open}
                 aria-label={'模组 ' + m.name}
+                {...taps.track}
                 onClick={(event) => {
+                  const caret = !!(event.target as Element).closest('.module-caret')
+                  if (taps.matched((caret ? 'caret:' : 'title:') + m.id, event) && !caret) {
+                    editModule(m)
+                    return
+                  }
                   if (event.detail > 1) return
-                  toggleModule(m.id, open, !!(event.target as Element).closest('.module-caret'))
+                  toggleModule(m.id, open, caret)
                 }}
                 onDoubleClick={() => editModule(m)}
               >

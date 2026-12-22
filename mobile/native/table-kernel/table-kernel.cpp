@@ -360,6 +360,12 @@ struct SheetRef {
 };
 class Workbook : public Xml {
   void start(const char *name, const char **attrs) override {
+    if (!std::strcmp(name, "workbookPr")) {
+      requireRawMetadataAttributes();
+      auto calendar = attr(attrs, "date1904");
+      date1904 = calendar == "1" || calendar == "true" || calendar == "TRUE";
+      return;
+    }
     if (std::strcmp(name, "sheet"))
       return;
     requireRawMetadataAttributes();
@@ -375,6 +381,7 @@ class Workbook : public Xml {
   }
 
 public:
+  bool date1904 = false;
   std::vector<SheetRef> sheets;
 };
 class Strings : public Xml {
@@ -778,7 +785,10 @@ static std::string supportedPreview(const Bytes &source, size_t available,
       output += jsonQuoted(std::to_string(index)) + ':' + jsonQuoted(strings.values[index]);
       check(output.size() <= 2 * 1024 * 1024, "record bridge resident budget");
     }
-    output += "},\"sheets\":[";
+    if (book.date1904)
+      output += "},\"date1904\":true,\"sheets\":[";
+    else
+      output += "},\"sheets\":[";
     for (size_t index = 0; index < work.size(); index++) {
       check(bool(results[index].selected), "missing complete worksheet result");
       const auto &sheet = *results[index].selected;

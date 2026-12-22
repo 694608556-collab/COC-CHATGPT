@@ -323,10 +323,12 @@ describe('阅读选项', () => {
       '甲乙丙',
       '[照片]🌙[录音]',
       '甲乙',
-      '[CQ:reply,id=9]',
       '文字和附件'
     ])
     expect(list.at(-1)!.images).toEqual([])
+    expect(list.some(m => m.id === '9')).toBe(false)
+    expect(applyLogFilters(log,{...preset,hideSystem:false}).find(m=>m.id==='9')?.text).toBe('[CQ:reply,id=9]')
+    expect(log.messages[9]!.text).toBe('[CQ:reply,id=9]')
     expect(applyLogFilters(log, preset).at(-2)!.images).toHaveLength(1)
     expect(log.messages.at(-1)!.images).toHaveLength(1)
   })

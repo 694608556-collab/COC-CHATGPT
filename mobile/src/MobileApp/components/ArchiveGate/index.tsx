@@ -18,7 +18,7 @@ export function ArchiveGate(props: { busy: boolean; label: string; onChoose(): v
       <button className="primary" disabled={props.busy} onClick={props.onChoose}>
         {props.busy ? '正在确认…' : '选择并确认保存位置'}
       </button>
-      <p className="muted">取消不会配置成功。内部数据库由应用管理；卸载前请导出完整备份。</p>
+      <p className="muted">取消不会配置成功。内部数据库由应用管理；卸载前请导出备份，并另存跑团档案。</p>
     </section>
   )
 }

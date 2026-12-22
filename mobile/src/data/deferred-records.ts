@@ -1,4 +1,5 @@
 import type { MobileSnapshot } from './types'
+import { tableManualView } from './table-manual'
 
 /** Keep missing bodies explicit; an overview must never be serialized as a full backup or edit. */
 export function deferredIds(snapshot: MobileSnapshot, ids: unknown): Set<string> {
@@ -44,5 +45,8 @@ export function mergeRecordContent(
     )
       throw new Error('正文与当前场次不一致，请重新读取。')
   }
-  return { ...current, records: current.records.map((record) => rows.get(record.id) ?? record) }
+  return { ...current, records: current.records.map((record) => {
+    const selected = rows.get(record.id)
+    return selected ? tableManualView(selected) : record
+  }) }
 }

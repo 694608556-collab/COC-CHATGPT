@@ -13,6 +13,8 @@ export interface NativeTableSource extends NativeBackupFile {
   recordsKernel?: { source: StreamProof; payloadJson: string }
 }
 export interface NativeTablePreview {
+  sheets?: import('../../../src/shared/table-import').TableSheetStats[]
+  invalidated?: string[]
   id: string
   revision: number
   added: number

@@ -64,19 +64,30 @@ test('角色编辑框紧凑且无缩放小点，长文字保存重开不丢失�
   await page.screenshot({ path: info.outputPath('compact-reader.png') })
 })
 
-test('实际导出与电脑同名，重复保存保留旧文件，合成和表格 ZIP 同规则，过滤说明首句加粗', async ({ page }) => {
+test('实际导出与电脑同名，重复保存保留旧文件，合成和表格 ZIP 同规则，判定描述选择标题加粗', async ({
+  page
+}) => {
   await page.clock.setFixedTime(new Date('2026-10-16T04:00:00Z'))
   await ready(page)
   await expandModules(page)
   await page.locator('[data-drag-id="demo-long"] .record-card').click()
   const recent = page.locator('.recent-saved-title')
+  const dialog = page.getByRole('dialog', { name: '导出正文', exact: true })
   await page.getByRole('button', { name: '导出 TXT', exact: true }).click()
+  await expect(dialog.getByRole('combobox', { name: '文件格式' })).toContainText('TXT')
+  await dialog.getByRole('button', { name: '保存导出文件', exact: true }).click()
   await expect(recent).toContainText('20260506模组甲第 4 场.txt')
   await page.getByRole('button', { name: '导出 TXT', exact: true }).click()
+  await expect(dialog.getByRole('combobox', { name: '文件格式' })).toContainText('TXT')
+  await dialog.getByRole('button', { name: '保存导出文件', exact: true }).click()
   await expect(recent).toContainText('20260506模组甲第 4 场 (2).txt')
   await page.getByRole('button', { name: '更多导出格式', exact: true }).click()
-  const dialog = page.getByRole('dialog', { name: '导出日志', exact: true })
-  const emphasis = dialog.getByText('按当前过滤设置导出。', { exact: true })
+  const emphasis = dialog.getByText('判定描述', { exact: true })
+  await expect(dialog.getByRole('button', { name: '沿用设置', exact: true })).toHaveAttribute(
+    'aria-pressed',
+    'true'
+  )
+  await expect(dialog).toContainText('将导出原始描述（全局设置）')
   expect(await emphasis.evaluate((el) => Number(getComputedStyle(el).fontWeight))).toBeGreaterThanOrEqual(600)
   await dialog.getByRole('button', { name: '取消', exact: true }).click()
   await page.getByRole('button', { name: '返回场次', exact: true }).click()
@@ -84,7 +95,9 @@ test('实际导出与电脑同名，重复保存保留旧文件，合成和表�
   const group = page.locator('.module-group').filter({ hasText: '模组甲' })
   await group.getByRole('button', { name: '全选此模组', exact: true }).click()
   await group.getByRole('button', { name: '合成导出', exact: true }).click()
-  await dialog.getByRole('button', { name: '保存导出文件', exact: true }).click()
+  const combined = page.getByRole('dialog', { name: '合成导出', exact: true })
+  await expect(combined.getByRole('heading', { name: '合成导出', exact: true })).toBeVisible()
+  await combined.getByRole('button', { name: '保存导出文件', exact: true }).click()
   await expect(recent).toContainText('20261016模组甲合集.txt')
   await page.getByRole('button', { name: '数据与设置', exact: true }).click()
   await page.getByRole('button', { name: '导出记录 Excel', exact: true }).click()

@@ -182,8 +182,12 @@ for (const width of [280, 320, 360, 393, 412, 430, 600, 840]) {
         .locator('.attribute-edit-grid')
         .screenshot({ path: 'test-results/responsive-attributes-360.png' })
     await page.getByRole('button', { name: '保存修改' }).click()
-    await page.getByRole('button', { name: /宽度测试调查员/ }).click()
+    // 列表保留完整摘要，详情页的版次与长图按钮同排，单独校验可见性。
     await expect(page.getByText('7 版 · 古物鉴定师 · 27 岁', { exact: true })).toBeVisible()
+    await page.getByRole('button', { name: /宽度测试调查员/ }).click()
+    await expect(page.locator('.card-edition')).toBeVisible()
+    await expect(page.locator('.card-edition')).toHaveText('第七版')
+    await expect(page.getByText('古物鉴定师 · 27 岁', { exact: true })).toBeVisible()
     await expect(page.locator('.skills-display-grid .skill-row').first()).toContainText('63')
     const columns = await page
       .locator('.skills-display-grid')

@@ -842,7 +842,7 @@ public final class LogbookPlugin extends Plugin {
     /** Text exports use the same bounded private spool, never a whole large Base64 bridge message. */
     @PluginMethod public void finishExportArchive(PluginCall call) {
         String mime = call.getString("mime", "");
-        if (!Arrays.asList("application/json", "application/zip", "text/plain", "application/msword", "application/vnd.openxmlformats-officedocument.wordprocessingml.document").contains(mime)) {
+        if (!Arrays.asList("image/png", "application/json", "application/zip", "text/plain", "application/msword", "application/vnd.openxmlformats-officedocument.wordprocessingml.document").contains(mime)) {
             call.reject("不支持此导出类型。"); return;
         }
         finishExport(call, mime, false);
@@ -927,11 +927,15 @@ public final class LogbookPlugin extends Plugin {
         networkQueue.execute(() -> {
             try {
                 URL url = new URL(call.getString("url", ""));
-                if (!"https".equals(url.getProtocol()) || !"dice-api.weizaima.com".equals(url.getHost()) ||
-                    !"/dice/api/load_data".equals(url.getPath()) || url.getUserInfo() != null || url.getPort() != -1)
+                final boolean zone = "log-api.dice.zone".equals(url.getHost());
+                final String apiHost = zone ? "log-api.dice.zone" : "dice-api.weizaima.com";
+                final String siteHost = zone ? "log.dice.zone" : "log.weizaima.com";
+                final String path = zone ? "/api/dice/load_data" : "/dice/api/load_data";
+                if (!"https".equals(url.getProtocol()) || !apiHost.equals(url.getHost()) ||
+                    !path.equals(url.getPath()) || url.getUserInfo() != null || url.getPort() != -1)
                     throw new IllegalArgumentException("不支持此日志请求。");
                 for (int redirect = 0; redirect < 4; redirect++) {
-                    if (!"https".equals(url.getProtocol()) || !Arrays.asList("dice-api.weizaima.com","log.weizaima.com").contains(url.getHost()) ||
+                    if (!"https".equals(url.getProtocol()) || !Arrays.asList(apiHost,siteHost).contains(url.getHost()) ||
                         url.getUserInfo() != null || url.getPort() != -1) throw new IllegalArgumentException("拒绝不受信任的跳转。");
                     HttpURLConnection connection = (HttpURLConnection)url.openConnection();
                     connection.setConnectTimeout(15000); connection.setReadTimeout(15000); connection.setInstanceFollowRedirects(false);
@@ -1121,8 +1125,11 @@ public final class LogbookPlugin extends Plugin {
             fetchBatch.require(call.getString("batchId",""));
             snapshotUpload.finish(call.getString("id",""),(file,tree,expected)->{
                 if(expected!=fetchBatch.revision||database.revision()!=expected||!tree.equals(fetchBatch.tree)||!tree.equals(prefs().getString("tree","")))throw new IllegalStateException("数据或保存位置已变化，未保存。");
-                requireArchivePermission(tree);fetchBatch.stage(file);return null;
-            });call.resolve();
+                requireArchivePermission(tree);fetchBatch.stage(file, Boolean.TRUE.equals(call.getBoolean("preserveRecord",false)));return null;
+            });
+            JSObject result=new JSObject();
+            result.put("preserved", Boolean.TRUE.equals(call.getBoolean("preserveRecord",false)));
+            call.resolve(result);
         }catch(OutOfMemoryError error){call.reject("本场正文内存不足；整批未保存。");}
          catch(Exception error){call.reject("检测结果未暂存："+error.getMessage(),error);}});
     }

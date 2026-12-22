@@ -2,6 +2,8 @@ import { useState } from 'react'
 import { EXPORT_LABELS } from '../../../data/export'
 import type { ExportFormat } from '../../../data/export'
 import { SelectField } from '../SelectField'
+import { ExportPreferences, type ExportPatch } from '../../../../../src/shared/ExportPreferences'
+import type { FilterPreset } from '../../../../../src/shared/types'
 import type { PdfProgress } from '../../../data/pdf'
 import { SystemMessage } from '../SystemMessage'
 /**
@@ -10,6 +12,8 @@ import { SystemMessage } from '../SystemMessage'
  * @returns 应用风格导出弹窗。
  */
 export function ExportDialog(props: {
+  global?: FilterPreset
+  modules?: string[]
   count: number
   combined: boolean
   busy: boolean
@@ -22,18 +26,20 @@ export function ExportDialog(props: {
   /** 请求取消当前 PDF，无返回值；最终发布时按钮禁用。 */
   onCancel?(): void
   onClose(): void
-  onExport(format: ExportFormat): void
+  onExport(format: ExportFormat, patch: ExportPatch): void
 }) {
   const [format, setFormat] = useState<ExportFormat>('txt')
   const [attempted, setAttempted] = useState(false)
+  const [patch, setPatch] = useState<ExportPatch>({})
   const formats = Object.keys(EXPORT_LABELS) as ExportFormat[]
+  const title = props.combined ? '合成导出' : props.count === 1 ? '导出正文' : '批量导出'
   return (
     <div className="modal-backdrop">
-      <section className="restore-dialog panel" role="dialog" aria-modal="true" aria-label="导出日志">
-        <h2>{props.combined ? '合成导出' : '批量/单场次导出'}</h2>
+      <section className="restore-dialog panel body-export-dialog" role="dialog" aria-modal="true" aria-label={title}>
+        <h2>{title}</h2>
         <div className="dialog-body">
           {attempted && props.error && <SystemMessage kind="error" message={props.error} autoHide={false} />}
-          <p>已选择 {props.count} 个场次。合成按模组分别生成，批量逐场次保存。</p>
+          {(props.combined || props.count !== 1) && <p>已选 {props.count} 场，{props.combined ? '每个模组生成一份文件' : '逐场保存'}。</p>}
           <SelectField
             label="文件格式"
             disabled={props.busy}
@@ -41,10 +47,12 @@ export function ExportDialog(props: {
             onChange={(value) => setFormat(value as ExportFormat)}
             options={formats.map((value) => ({ value, label: EXPORT_LABELS[value] }))}
           />
-          <p className="muted">
-            <strong>按当前过滤设置导出。</strong>带图 DOC 引用远程图片链接；PDF
-            使用应用内置字体保留中文与完整正文，不代替可编辑文字备份。未保存正文的场次会报告失败。
-          </p>
+          {format === 'raw' ? <p className="muted">原始 JSON 保留完整正文，不应用过滤设置。</p> :
+            props.global && <ExportPreferences global={props.global} modules={props.modules ?? []}
+              value={patch} change={setPatch} disabled={props.busy} />}
+          {format === 'doc' && <p className="muted">带图 DOC 引用远程图片链接。</p>}
+          {format === 'pdf' && <p className="muted">PDF 使用内置字体，无法替代可编辑的文字备份。</p>}
+          {props.count > 1 && <p className="muted">未保存正文的场次会报告失败。</p>}
           {props.busy && props.progress && (
             <div
               role="progressbar"
@@ -76,7 +84,7 @@ export function ExportDialog(props: {
             disabled={props.busy}
             onClick={() => {
               setAttempted(true)
-              props.onExport(format)
+              props.onExport(format, patch)
             }}
           >
             {props.busy ? '正在导出…' : '保存导出文件'}

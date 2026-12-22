@@ -142,6 +142,50 @@ final class IndexedSnapshot {
         for(Map.Entry<String,String> entry:changes.entrySet())if(!Arrays.asList("records","recordValues","recordOrders","recordDeleted").contains(entry.getKey()))field(entry.getKey(),entry.getValue());
         checkSize();
     }
+    private Reader tableBody(long key,String kind){
+        return new CursorReader(db.rawQuery("SELECT data FROM indexed_bodies WHERE record_key=? AND kind=? ORDER BY position",
+                new String[]{Long.toString(key),kind}));
+    }
+    /** Read-only preview. Only called for changed manual bodies with a prior
+     * parse. The write transaction still validates the same inputs again. */
+    void verifyTableManual(String id, Reader incoming) throws Exception {
+        Long key = key(id);
+        if (key == null) throw new IOException("原场次已变化，请重新选择表格。");
+        try (Reader old = tableBody(key, "manualContent")) {
+            if (TableImport.equalText(old, incoming)) return;
+        }
+        try (Reader raw = tableBody(key, "rawContent"); Reader old = tableBody(key, "manualContent")) {
+            TableImport.replaceableManual(raw, old);
+        }
+    }
+    /** The temporary chunks live wholly inside the caller's write transaction.
+     * Comparing on disk avoids recreating an arbitrarily large old QQ log in RAM. */
+    private void tableManual(long key,RawJson input)throws Exception {
+        boolean hasRaw,hasSource;
+        try(Cursor row=db.rawQuery("SELECT EXISTS(SELECT 1 FROM indexed_bodies WHERE record_key=?1 AND kind='rawContent'),EXISTS(SELECT 1 FROM indexed_bodies WHERE record_key=?1 AND kind='manualContent')",new String[]{Long.toString(key)})){
+            if(!row.moveToFirst())throw new IOException("场次正文索引读取失败。");
+            hasRaw=row.getInt(0)!=0;hasSource=row.getInt(1)!=0;
+        }
+        if(!hasRaw){
+            db.execSQL("DELETE FROM indexed_bodies WHERE record_key=? AND kind='manualContent'",new Object[]{key});
+            try(Writer out=new BodyWriter(key,"manualContent")){input.copy(out);}
+            return;
+        }
+        try(Writer out=new BodyWriter(key,"tablePending")){input.copy(out);}
+        if(hasSource)try(Reader old=tableBody(key,"manualContent");Reader pending=tableBody(key,"tablePending")){
+            if(TableImport.equalText(old,pending)){
+                db.execSQL("DELETE FROM indexed_bodies WHERE record_key=? AND kind='tablePending'",new Object[]{key});
+                return;
+            }
+        }
+        boolean remove;
+        try(Reader raw=tableBody(key,"rawContent");Reader old=tableBody(key,"manualContent")){
+            remove=TableImport.replaceableManual(raw,old);
+        }
+        if(remove)db.execSQL("DELETE FROM indexed_bodies WHERE record_key=? AND kind='rawContent'",new Object[]{key});
+        db.execSQL("DELETE FROM indexed_bodies WHERE record_key=? AND kind='manualContent'",new Object[]{key});
+        db.execSQL("UPDATE indexed_bodies SET kind='manualContent' WHERE record_key=? AND kind='tablePending'",new Object[]{key});
+    }
     /** One caller-owned SQLite transaction; unchanged body chunks are never selected or encoded. */
     void importTable(JSONObject candidate)throws Exception {
         importTable(candidate,null);
@@ -164,8 +208,7 @@ final class IndexedSnapshot {
             if(TableImport.equal(new JSONObject(old),value))continue;
             long rowKey=key(id);
             if(value.has("manualContent")){
-                db.execSQL("DELETE FROM indexed_bodies WHERE record_key=? AND kind='manualContent'",new Object[]{rowKey});
-                try(Writer writer=new BodyWriter(rowKey,"manualContent")){writer.write(JSONObject.quote(value.getString("manualContent")));}
+                tableManual(rowKey,new RawJson(new StringReader(JSONObject.quote(value.getString("manualContent")))));
             }
             JSONObject metadata=new JSONObject(value.toString());metadata.remove("manualContent");
             refreshSize(rowKey,metadata.toString());
@@ -201,8 +244,7 @@ final class IndexedSnapshot {
         }
         for(int i=0;i<changed.length();i++){
             JSONObject row=changed.getJSONObject(i);long rowKey=key(row.getString("id"));
-            db.execSQL("DELETE FROM indexed_bodies WHERE record_key=? AND kind='manualContent'",new Object[]{rowKey});
-            try(Writer writer=new BodyWriter(rowKey,"manualContent")){writer.write(JSONObject.quote(row.getString("manualContent")));}
+            if(row.has("manualContent"))tableManual(rowKey,new RawJson(new StringReader(JSONObject.quote(row.getString("manualContent")))));
             JSONObject metadata=new JSONObject(row.toString());metadata.remove("manualContent");refreshSize(rowKey,metadata.toString());
         }
         for(String name:new String[]{"schemaVersion","modules","characters","settings"})field(name,candidate.get(name).toString());
@@ -215,17 +257,15 @@ final class IndexedSnapshot {
         BackupValidation.record(value);String id=value.getString("id");Long previous=key(id);
         if(added){if(previous!=null)throw new IOException("新增场次标识已存在。");record(new RawJson(new StringReader(value.toString())),id,false,ordinal);previous=key(id);}
         else{
-            if(previous==null||manual==null)throw new IOException("待更新手动场次已变化。");
+            if(previous==null)throw new IOException("待更新手动场次已变化。");
             JSONObject old=new JSONObject(metadata(previous));
             if(!old.getString("sourceType").equals("manual"))throw new IOException("表格不能覆盖在线正文。");
+            if(manual==null&&!TableImport.dateChange(old,value))throw new IOException("手动场次并未明确更新日期或正文。");
             JSONObject permitted=new JSONObject(value.toString());
             for(String field:new String[]{"updatedAt","playDate","dateSource"}){old.remove(field);permitted.remove(field);}
             if(!BackupValidation.same(old,permitted))throw new IOException("表格试图改写已有场次其他字段。");
         }
-        if(manual!=null){
-            db.execSQL("DELETE FROM indexed_bodies WHERE record_key=? AND kind='manualContent'",new Object[]{previous});
-            try(Writer output=new BodyWriter(previous,"manualContent")){manual.copy(output);}
-        }
+        if(manual!=null)tableManual(previous,manual);
         refreshSize(previous,value.toString());
     }
     void tableField(String name,String value)throws Exception{

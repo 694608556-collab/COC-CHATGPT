@@ -1,4 +1,4 @@
-export function NavIcon({ page }: { page: 'records' | 'characters' | 'settings' }) {
+export function NavIcon({ page }: { page: 'records' | 'characters' | 'journal' | 'settings' }) {
   return (
     <svg
       width="24"
@@ -21,6 +21,11 @@ export function NavIcon({ page }: { page: 'records' | 'characters' | 'settings' 
           <rect x="3" y="4" width="18" height="16" rx="3" />
           <circle cx="9" cy="10" r="2.2" />
           <path d="M5.8 16a3.2 3.2 0 0 1 6.4 0M15 9h3M15 13h3M15 16h2" />
+        </>
+      ) : page === 'journal' ? (
+        <>
+          <rect x="3" y="4" width="18" height="5" rx="1.5" />
+          <path d="M5 9v9a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V9M10 13h4" />
         </>
       ) : (
         <>

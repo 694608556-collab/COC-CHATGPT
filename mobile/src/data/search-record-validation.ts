@@ -1,3 +1,4 @@
+import { sameSeaLog } from '../../../src/shared/sea-source'
 import { validateBackupRecord } from './backup'
 import type { NormalizedLog, SessionRecord } from '../../../src/shared/types'
 
@@ -26,8 +27,8 @@ export function validateReadOnlySearchRecord(value: unknown): SessionRecord {
     }
   }
   if (record.sourceType === 'online' &&
-      ((record.cacheSourceUrl && record.cacheSourceUrl !== record.link) ||
-       (log.sourceUrl && log.sourceUrl !== record.link)))
+      ((record.cacheSourceUrl && !sameSeaLog(record.cacheSourceUrl,record.link)) ||
+       (log.sourceUrl && !sameSeaLog(log.sourceUrl as string,record.link))))
     throw new Error('正文来源与场次链接不匹配。')
   return { ...record, rawContent: log as unknown as NormalizedLog }
 }

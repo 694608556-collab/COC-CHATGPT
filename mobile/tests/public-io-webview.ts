@@ -306,7 +306,7 @@ async function saved(label: string, action: () => Promise<void>, count = 1) {
     await waitFor(
       () =>
         !document.querySelector('.operation-feedback .busy-progress') &&
-        !document.querySelector('[role="dialog"][aria-label="导出日志"]'),
+        !document.querySelector('.body-export-dialog[role="dialog"]'),
       'finished ' + label
     )
   })
@@ -318,12 +318,14 @@ async function saved(label: string, action: () => Promise<void>, count = 1) {
   return files
 }
 
-/** @param label One supported export format label. @returns Resolves after selecting the real dropdown option and clicking save. */
-async function chooseExport(label: string) {
+/** @param label One supported export format label. @param title Expected visible and accessible title. @returns Resolves after selecting the real dropdown option and clicking save. */
+async function chooseExport(label: string, title: '导出正文' | '批量导出' | '合成导出' = '导出正文') {
   const dialog = await waitFor(
-    () => document.querySelector<HTMLElement>('[role="dialog"][aria-label="导出日志"]'),
-    'export dialog'
+    () => document.querySelector<HTMLElement>('[role="dialog"][aria-label="' + title + '"]'),
+    'export dialog ' + title
   )
+  check(dialog.querySelector('h2')?.textContent === title, 'Matching visible export title')
+  if (title !== '导出正文') check(dialog.textContent?.includes('已选 2 场，'), 'Exactly two complete records')
   dialog.querySelector<HTMLButtonElement>('[role="combobox"]')!.click()
   const option = await waitFor(
     () =>
@@ -740,14 +742,9 @@ async function completeMatrix() {
       await saved(
         (combined ? 'combined' : 'batch') + '-export-' + label,
         async () => {
-          await click(combined ? '合成导出' : '批量导出')
-          check(
-            document
-              .querySelector('[role="dialog"][aria-label="导出日志"]')
-              ?.textContent?.includes('已选择 2 个场次'),
-            'Exactly two complete records'
-          )
-          await chooseExport(label)
+          const title = combined ? '合成导出' : '批量导出'
+          await click(title)
+          await chooseExport(label, title)
         },
         combined ? 1 : 2
       )
