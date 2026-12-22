@@ -12,6 +12,7 @@ try {
   const outfile = join(work, 'scale.cjs')
   await build({
     entryPoints: [resolve('tests/table-stream-scale.ts')],
+    nodePaths: [resolve('node_modules')],
     outfile,
     bundle: true,
     platform: 'node',
