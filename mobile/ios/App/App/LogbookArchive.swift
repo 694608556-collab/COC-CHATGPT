@@ -278,16 +278,38 @@ final class LogbookArchive {
         guard let outcome else { throw LogbookFailure("所选备份读取未完成。") }
         return try outcome.get()
     }
-    /// A bounded-memory verified private copy for system preview/share.
-    func copyForPresentation(_ uri: String, directory: URL) throws -> URL {
-        try withDocument(uri) { source, document, _ in
+    /// A verified private copy keeps the file available after the security scope ends.
+    func copyForPresentation(_ uri: String, directory: URL, forAlbum: Bool = false) throws -> URL {
+        try withDocument(uri) { source, document, mime in
+            if forAlbum {
+                let attributes = try source.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+                guard document["purpose"] as? String == "export", mime == "image/png",
+                      (document["name"] as? String)?.lowercased().hasSuffix(".png") == true,
+                      attributes.isRegularFile == true, attributes.isSymbolicLink != true else {
+                    throw LogbookFailure("仅能将已归档的 PNG 长图保存到相簿。")
+                }
+            }
             let bytes = (document["bytes"] as! NSNumber).intValue
             try LogbookCapacity.require(available: { try LogbookCapacity.available(directory) }, additional: LogbookCapacity.estimate(bytes, copies: 1))
             let target = directory.appendingPathComponent(document["name"] as! String)
             do {
                 try FileManager.default.copyItem(at: source, to: target)
+                if forAlbum {
+                    let copy = try target.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+                    guard copy.isRegularFile == true, copy.isSymbolicLink == false else {
+                        throw LogbookFailure("长图暂存不是普通文件。")
+                    }
+                }
                 let proof = try Self.fileProof(target, maximumBytes: bytes)
                 guard proof.0 == bytes, proof.1 == document["sha256"] as? String else { throw LogbookFailure("展示文件回读校验失败。") }
+                if forAlbum {
+                    let input = try FileHandle(forReadingFrom: target)
+                    defer { try? input.close() }
+                    let header = Data([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82])
+                    guard try input.read(upToCount: header.count) == header else {
+                        throw LogbookFailure("归档长图的 PNG 格式无效。")
+                    }
+                }
                 return target
             } catch { if FileManager.default.fileExists(atPath: target.path) { try FileManager.default.removeItem(at: target) }; throw error }
         }

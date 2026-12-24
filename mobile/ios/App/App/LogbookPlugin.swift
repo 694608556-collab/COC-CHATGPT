@@ -3,6 +3,7 @@ import Capacitor
 import UIKit
 import UniformTypeIdentifiers
 import QuickLook
+import Photos
 import Network
 import os
 
@@ -10,7 +11,7 @@ import os
 public final class LogbookPlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentPickerDelegate, UIAdaptivePresentationControllerDelegate, QLPreviewControllerDataSource, QLPreviewControllerDelegate {
     public let identifier = "LogbookPlugin"
     public let jsName = "Logbook"
-    public let pluginMethods: [CAPPluginMethod] = ["appendTableStage", "readTableString", "finishTablePreview", "readTablePreview", "commitTableStream", "cancelTableStage", "createSearchSource", "appendBackupStage", "finishBackupPreview", "commitBackupRestore", "cancelBackupStage", "createBackupStream", "finishBackupExport", "beginFetchBatch", "stageFetchResult", "finishFetchBatch", "cancelFetchBatch", "beginSnapshotEdit", "appendSnapshotEdit", "appendSnapshotEditEncoded", "cancelSnapshotEdit", "claimFirstLaunchIntro", "getOverview", "getState", "getStatus", "getRecordContent", "commitSettings", "commitModule", "commitEntity", "commitAction", "commitTable", "commitTableDelta", "commitEdit", "commitRestore", "selectArchive", "openBackup", "writeArchive", "readDocument", "listDocuments", "openDocument", "shareDocument", "fetchLog", "automaticBackup"].map { CAPPluginMethod(name: $0, returnType: CAPPluginReturnPromise)! }
+    public let pluginMethods: [CAPPluginMethod] = ["appendTableStage", "readTableString", "finishTablePreview", "readTablePreview", "commitTableStream", "cancelTableStage", "createSearchSource", "appendBackupStage", "finishBackupPreview", "commitBackupRestore", "cancelBackupStage", "createBackupStream", "finishBackupExport", "beginFetchBatch", "stageFetchResult", "finishFetchBatch", "cancelFetchBatch", "beginSnapshotEdit", "appendSnapshotEdit", "appendSnapshotEditEncoded", "cancelSnapshotEdit", "claimFirstLaunchIntro", "getOverview", "getState", "getStatus", "getRecordContent", "commitSettings", "commitModule", "commitEntity", "commitAction", "commitTable", "commitTableDelta", "commitEdit", "commitRestore", "selectArchive", "openBackup", "writeArchive", "readDocument", "listDocuments", "openDocument", "shareDocument", "saveImageToAlbum", "fetchLog", "automaticBackup"].map { CAPPluginMethod(name: $0, returnType: CAPPluginReturnPromise)! }
     private let work = DispatchQueue(label: "coc.logbook.storage", qos: .userInitiated)
     private let backupWriter = DispatchQueue(label: "coc.logbook.automatic-backup", qos: .utility)
     private let logFetch = LogbookFetch()
@@ -23,6 +24,8 @@ public final class LogbookPlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentPickerD
     private var activePicker: UIDocumentPickerViewController?
     private var choosingFolder = false
     private var previewURL: URL?
+    // Accessed only on work. Concurrent requests for one export share a single Photos write.
+    private var albumCalls: [String: [CAPPluginCall]] = [:]
     private var cleanedShareDirectory = false
     private func shareDirectory() throws -> URL {
         let base = FileManager.default.temporaryDirectory.appendingPathComponent("coc-share-staging", isDirectory: true)
@@ -719,6 +722,63 @@ public final class LogbookPlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentPickerD
         run(call) { _, archive in
             let (bytes, name, mime) = try archive.read(call.getString("uri") ?? "")
             return ["base64": bytes.base64EncodedString(), "name": name, "mime": mime]
+        }
+    }
+    @objc func saveImageToAlbum(_ call: CAPPluginCall) {
+        guard let uri = call.getString("uri"), uri.hasPrefix("coc-ios-document://") else {
+            call.resolve(["status": "failed"])
+            return
+        }
+        work.async {
+            if self.albumCalls[uri] != nil {
+                self.albumCalls[uri]?.append(call)
+                return
+            }
+            let access = PHPhotoLibrary.authorizationStatus(for: .addOnly)
+            guard access != .denied, access != .restricted else {
+                call.resolve(["status": "denied"])
+                return
+            }
+            do {
+                let (_, archive) = try self.resources()
+                let directory = try self.shareDirectory()
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+                let file: URL
+                do { file = try archive.copyForPresentation(uri, directory: directory, forAlbum: true) }
+                catch { try? FileManager.default.removeItem(at: directory); throw error }
+
+                self.albumCalls[uri] = [call]
+                DispatchQueue.main.async {
+                    Self.addToPhotos(file) { status in
+                        self.work.async {
+                            // PhotoKit consumes the staged file asynchronously. Keep it until completion.
+                            try? FileManager.default.removeItem(at: directory)
+                            let calls = self.albumCalls.removeValue(forKey: uri) ?? []
+                            for pending in calls { pending.resolve(["status": status]) }
+                        }
+                    }
+                }
+            } catch { call.resolve(["status": "failed"]) }
+        }
+    }
+    private static func addToPhotos(_ file: URL, completion: @escaping (String) -> Void) {
+        let save: (PHAuthorizationStatus) -> Void = { status in
+            guard status == .authorized || status == .limited else {
+                completion(status == .restricted || status == .denied ? "denied" : "failed")
+                return
+            }
+            PHPhotoLibrary.shared().performChanges({
+                let asset = PHAssetCreationRequest.forAsset()
+                asset.addResource(with: .photo, fileURL: file, options: nil)
+            }, completionHandler: { success, error in
+                completion(success && error == nil ? "saved" : "failed")
+            })
+        }
+        let access = PHPhotoLibrary.authorizationStatus(for: .addOnly)
+        if access == .notDetermined {
+            PHPhotoLibrary.requestAuthorization(for: .addOnly, handler: save)
+        } else {
+            save(access)
         }
     }
     @objc func openDocument(_ call: CAPPluginCall) { launch(call, sharing: false) }

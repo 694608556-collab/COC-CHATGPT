@@ -82,7 +82,7 @@ test('生涯、档案和年报的次级操作保持紧凑，编辑和确认按�
   await action('确认移除')
   await expect(panel.getByText('回到旧灯塔',{exact:true})).toHaveCount(0)
   await panel.getByRole('combobox',{name:'档案栏目'}).click()
-  await page.getByRole('option',{name:'年度报告',exact:true}).click()
+  await page.getByRole('option',{name:'跑团报告',exact:true}).click()
   await panel.locator('.annual-scope summary').click()
   await action('清空选择')
   await expect(panel.locator('.annual-modules input:checked')).toHaveCount(0)

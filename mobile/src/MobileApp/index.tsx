@@ -4,7 +4,7 @@ import { shareJournal } from '../journal-send'
 import { JournalPanel } from '../../../src/shared/JournalPanel'
 import { actionTitles, recordChange } from '../../../src/shared/journal'
 import { revisions, mergeLibrary } from '../../../src/shared/transfer'
-import { saveTextImage } from '../long-image'
+import { saveTextImage, type SavedImage } from '../long-image'
 import { backupExportName } from '../../../src/shared/export-filenames'
 import { retainBodySelection } from '../data/body-cache'
 import { BodySearchCleanupError } from '../data/body-search-stream'
@@ -240,7 +240,7 @@ export function MobileApp({
   const journalFile=useRef<SavedDocument|undefined>(undefined)
   const [journalFocus,setJournalFocus]=useState<string>()
   useEffect(()=>{
-    const onSaved=(e:Event)=>setSavedDocument((e as CustomEvent<SavedDocument>).detail)
+    const onSaved = (e: Event) => setSavedDocument((e as CustomEvent<SavedImage>).detail)
     window.addEventListener('logbook:image-saved',onSaved)
     return ()=>window.removeEventListener('logbook:image-saved',onSaved)
   },[])
@@ -356,6 +356,7 @@ export function MobileApp({
   const [selectedCharacter, setSelectedCharacter] = useState('')
   const [pickingImage, setPickingImage] = useState(false)
   const [savedDocument, setSavedDocument] = useState<SavedDocument & {
+    imageMessage?: string
     receipt?: { files: SavedDocument[]; message: string }
   }>()
   const [choosingFile, setChoosingFile] = useState(false)
@@ -1748,6 +1749,7 @@ export function MobileApp({
           >
             <div className="recent-saved-title">
               <p>
+                {savedDocument.imageMessage && <strong role="status">{savedDocument.imageMessage}</strong>}
                 {savedDocument.receipt && <strong role="status">{savedDocument.receipt.message}</strong>}
                 {(!savedDocument.receipt || savedDocument.receipt.files.length === 1) && <>最近保存：{savedDocument.name}</>}
                 {/-角色卡(?:[ (（_-].*)?\.png$/i.test(savedDocument.name) &&

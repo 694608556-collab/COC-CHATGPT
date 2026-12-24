@@ -4,6 +4,7 @@ import type { ArchiveLocation } from '../../../data/native'
 import type { SavedDocument } from '../../../data/native'
 import type { MobileSnapshot } from '../../../data/types'
 import { SelectField } from '../SelectField'
+import { AlbumOption } from './AlbumOption'
 import type { SettingsPatch } from '../../../data/settings-batch'
 import { DISPLAY_SIZES } from '../../useDisplaySize'
 import { Capacitor } from '@capacitor/core'
@@ -110,6 +111,7 @@ export function DataSettings(props: {
             batched
           />
         </fieldset>
+        {Capacitor.isNativePlatform() && <AlbumOption disabled={props.settingsDisabled} />}
       </section>
       <section className="panel settings-panel">
         <h2>显示主题</h2>

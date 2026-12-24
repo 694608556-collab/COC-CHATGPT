@@ -45,7 +45,9 @@ afterAll(() => {
     lstatSync(work).isSymbolicLink()
   )
     throw new Error('Refusing to remove an unexpected dependency-test path')
-  rmSync(work, { recursive: true, force: true })
+  // Windows can still have a handle on a fixture after the child process exits.
+  rmSync(work, { recursive: true, force: true, maxRetries: 6, retryDelay: 150 })
+  expect(existsSync(work)).toBe(false)
 })
 
 function run(name: string, args: string[] = []) {

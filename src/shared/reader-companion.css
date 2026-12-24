@@ -418,3 +418,129 @@
   width: 1.05rem;
   height: 1.05rem;
 }
+
+/* 备注及弹出菜单使用阅读区的实际字号。 */
+.rc-sheet.rc-mark .rc-quote,
+.rc-sheet.rc-mark .dropdown-field,
+.rc-sheet.rc-mark .dropdown-field > label,
+.rc-sheet.rc-mark .dropdown-trigger,
+.rc-sheet.rc-mark .dropdown-trigger > span:first-child,
+.rc-sheet.rc-mark textarea,
+.rc-sheet.rc-mark textarea::placeholder {
+  font-size: var(--rc-size);
+  line-height: 1.55;
+}
+.rc-sheet.rc-mark .dropdown-trigger {
+  height: auto;
+  padding-block: 7px;
+}
+.rc-sheet.rc-mark textarea::placeholder {
+  font-family: inherit;
+}
+.rc-sheet.rc-share {
+  display: flex;
+  flex-direction: column;
+  max-width: 760px;
+  height: min(92vh, 940px);
+  padding-bottom: 6px;
+}
+.rc-share > * {
+  flex: none;
+}
+.rc-share-settings {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px 14px;
+}
+.rc-share-settings > label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.rc-share .rc-share-settings input[type='number'] {
+  width: 4.6em;
+  padding: 5px;
+}
+.rc-share-tip {
+  padding-block: 6px;
+}
+.rc-share-list,
+.rc-share-preview {
+  position: relative;
+  overflow: auto;
+  overscroll-behavior: contain;
+  overflow-anchor: none;
+  flex: 1 1 auto;
+  min-height: 110px;
+  padding-block: 6px;
+  border-block: 1px solid var(--line);
+  font-size: var(--rc-size);
+  line-height: 1.62;
+  overflow-wrap: anywhere;
+}
+.rc-share-preview p,
+.rc-share-row > span {
+  white-space: pre-wrap;
+  min-width: 0;
+}
+.rc-share-row {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  margin: 3px 0;
+  padding: 9px 10px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  color: var(--text);
+  cursor: pointer;
+  font: inherit;
+}
+.rc-share-row[data-picked='true'] {
+  background: var(--soft, var(--accent-soft));
+  border-color: var(--accent);
+}
+.rc-share-row > input[type='checkbox'] {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  cursor: pointer;
+  margin: max(2px, calc(0.81em - 9px)) 0 0;
+}
+.rc-share-row b,
+.rc-share-preview b {
+  display: block;
+  color: var(--accent);
+  font-weight: 600;
+}
+.rc-share-row small {
+  float: right;
+  margin-left: 8px;
+  color: var(--accent);
+}
+.rc-share .rc-share-actions {
+  justify-content: space-between;
+  gap: 4px;
+}
+.rc-share > p {
+  margin: 0 0 6px;
+}
+@media (max-width: 400px) {
+  .rc-sheet.rc-share .rc-share-actions > button {
+    padding-inline: 6px;
+    font-size: min(1rem, 4.2vw);
+  }
+  .rc-share-settings {
+    column-gap: 10px;
+  }
+}
+@media (max-height: 500px) {
+  .rc-share > header {
+    padding-block: 0;
+    margin-bottom: 0;
+  }
+  .rc-share .rc-share-tip {
+    font-size: 0.85rem;
+    padding-block: 2px;
+  }
+}

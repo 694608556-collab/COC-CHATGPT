@@ -982,6 +982,25 @@ input[type='checkbox']:checked::after {
 .settings-option-grid .check {
   margin: 0;
 }
+.album-option {
+  margin-top: 8px;
+  border-top: 1px solid var(--line);
+}
+.album-option .check {
+  min-height: 44px;
+  margin-right: 0;
+}
+.album-option p {
+  margin: 0;
+  line-height: 1.5;
+}
+.album-option [role='alert'] {
+  margin-top: 6px;
+}
+.album-option [role='alert'] button {
+  display: block;
+  margin-top: 6px;
+}
 .skills-display-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(78px, 1fr));
@@ -2135,6 +2154,7 @@ input[type='checkbox']:checked::after {
   color: var(--muted);
   overflow-wrap: anywhere;
 }
+.panel.recent-image .recent-saved-title strong,
 .panel.recent-export .recent-saved-title strong {
   display: block;
   color: var(--text);

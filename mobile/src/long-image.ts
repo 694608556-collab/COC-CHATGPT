@@ -5,12 +5,15 @@ import {
   cardContent,
   textContent,
   reportContent,
-  type ReportImage,
+  type ExcerptLine, type ReportImage,
   type ImageContent
 } from '../../src/shared/image-layout'
 import { imageName, makePng, reportImageTitle } from '../../src/shared/image-png'
-import { Native } from './data/native'
+import { Native, type SavedDocument } from './data/native'
+import { saveArchivedImage } from './data/image-album'
 import { saveGeneratedExport } from './data/export-archive'
+
+export type SavedImage = SavedDocument & { imageMessage: string }
 
 async function save(content: ImageContent, title: string) {
   const bytes = await makePng(content, (emit) => new Zlib({ level: 4 }, emit))
@@ -18,8 +21,9 @@ async function save(content: ImageContent, title: string) {
   const mime = 'image/png'
   if (Capacitor.isNativePlatform()) {
     const file = await saveGeneratedExport(Native, { bytes, name, mime })
-    window.dispatchEvent(new CustomEvent('logbook:image-saved', { detail: file }))
-    return { message: '长图已保存至归档目录 · ' + file.name, uri: file.uri }
+    const imageMessage = await saveArchivedImage(Native, file.uri)
+    window.dispatchEvent(new CustomEvent<SavedImage>('logbook:image-saved', { detail: { ...file, imageMessage } }))
+    return { message: imageMessage + ' · ' + file.name, uri: file.uri }
   }
   const url = URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: mime }))
   const link = document.createElement('a')
@@ -40,7 +44,7 @@ export async function saveCharacterImage(card: CharacterData, modules: ModuleRec
   return save(content, content.title + '-角色卡')
 }
 
-export async function saveTextImage(title: string, lines: string[], report?: ReportImage): Promise<string> {
+export async function saveTextImage(title: string, lines: string[] | ExcerptLine[], report?: ReportImage): Promise<string> {
   return (
     report
       ? await save(reportContent(report), reportImageTitle(report))

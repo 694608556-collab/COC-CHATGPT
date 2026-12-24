@@ -9,7 +9,9 @@ app = pathlib.Path(sys.argv[1])
 info = plistlib.loads((app / 'Info.plist').read_bytes())
 assert info['CFBundleIdentifier'] == 'coc.logbook'
 assert info['CFBundleShortVersionString'] == '1.3.0'
-assert info['CFBundleVersion'] == '72'
+assert info['CFBundleVersion'] == '76'
+assert info.get('NSPhotoLibraryAddUsageDescription') and 'NSPhotoLibraryUsageDescription' not in info
+assert b'saveImageToAlbum:' in (app / info['CFBundleExecutable']).read_bytes()
 architectures = subprocess.check_output(['lipo', '-archs', str(app / info['CFBundleExecutable'])], text=True).strip()
 assert 'arm64' in architectures.split(), architectures
 public = app / 'public'

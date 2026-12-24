@@ -26,7 +26,7 @@ test('档案 · 全库查询、年度回顾、日历、线索、跨端合并',as
  await expect(page.getByLabel('全库关键词')).toHaveValue('铜钥匙')
  await expect(page.locator('.jr-row').first()).toBeVisible()
  await close()
- await open('年度报告');await btn('生成报告').click()
+ await open('跑团报告');await btn('生成报告').click()
  await expect(page.locator('.jr-panel article')).toContainText('大失败')
  await close()
  await open('跑团日历');await page.getByLabel('2026-10-13').click()
