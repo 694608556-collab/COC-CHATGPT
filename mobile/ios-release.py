@@ -34,7 +34,7 @@ elif sys.argv[1] == "verify":
     app = Path(sys.argv[2])
     info = plistlib.loads((app / "Info.plist").read_bytes())
     assert info["CFBundleIdentifier"] == "coc.logbook"
-    assert info["CFBundleShortVersionString"] == "1.3.0" and info["CFBundleVersion"] == "73"
+    assert info["CFBundleShortVersionString"] == "1.3.0" and info["CFBundleVersion"] == "74"
     assert sorted(info["UIDeviceFamily"]) == [1, 2]
     assert info["MinimumOSVersion"] == "15.0"
     assert info["DTPlatformName"] == "iphoneos"
