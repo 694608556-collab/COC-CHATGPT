@@ -29,6 +29,7 @@ import {
   type ReaderStyle
 } from './reading-state'
 import type { FilterPreset, SessionRecord } from './types'
+import { shareRows } from './share-rows'
 import './reader-companion.css'
 import './compact-controls.css'
 
@@ -519,7 +520,7 @@ function Appearance({ reader: r }: { reader: Reader }) {
   )
 }
 
-type SaveImage = (title: string, lines: string[]) => Promise<string>
+type SaveImage = (title: string, lines: { name?: string; text: string }[]) => Promise<string>
 
 function Share({
   reader: r,
@@ -532,88 +533,161 @@ function Share({
   busy: boolean
   run: (action: () => Promise<void>) => void
 }) {
-  const [amount, setAmount] = useState('1')
+  // 选择窗口只滚动自己的发言列表，关闭时还原 WebKit 软键盘可能推动的阅读位置。
+  useLayoutEffect(() => {
+    const reader = r.wrap.current
+    const top = reader?.scrollTop
+    const y = window.scrollY
+    return () => {
+      if (!reader?.isConnected) return
+      if (top !== undefined && reader.scrollTop !== top) reader.scrollTop = top
+      if (window.scrollY !== y) window.scrollTo(window.scrollX, y)
+    }
+  }, [r.wrap])
   const [names, setNames] = useState(true)
   const [title, setTitle] = useState(false)
   const [result, setResult] = useState('')
-  const start = r.messages.findIndex((m) => m.id === r.chosen)
+  const [preview, setPreview] = useState(false)
+  const list = useRef<HTMLDivElement>(null)
+  const start = useMemo(() => r.messages.findIndex(m => m.id === r.chosen), [r.messages, r.chosen])
   const max = r.messages.length - start
+  const [source] = useState(() => r.messages)
+  const [amount, setAmount] = useState('1')
+  const [selected, setSelected] = useState(() => new Set<number>())
+  const [excluded, setExcluded] = useState(() => new Set<number>())
   const n = Number(amount)
   const valid = start >= 0 && Number.isInteger(n) && n > 0 && n <= max
-  const texts = useMemo(() => {
-    if (!valid) return []
-    const displayNames = new Map<string, string>()
-    if (names)
-      for (const row of r.record.rawContent?.messages ?? []) displayNames.set(row.id, row.displayName)
-    return r.messages
-      .slice(start, start + n)
-      .map((m) => {
-        const name = m.privateRoll ? undefined : displayNames.get(m.id)
-        return safeExcerpt((name ? name + '\n' : '') + m.text).trim()
-      })
-      .filter(Boolean)
-  }, [r.messages, r.record, valid, n, start, names])
+  const [first, setFirst] = useState(() => Math.max(0, start - 48))
+  const [end, setEnd] = useState(() => Math.min(r.messages.length, start + 49))
+  const before = useRef<number | null>(null)
+  const rows = useMemo(() => shareRows(r.record, r.messages), [r.record, r.messages])
+  const chosen = useMemo(() => {
+    const picks = new Set(selected)
+    if (valid) for (let i = start; i < start + n; i++) if (!excluded.has(i)) picks.add(i)
+    return [...picks].filter(i => rows[i]?.text).sort((a,b) => a-b)
+  }, [selected, excluded, valid, n, start, rows])
+  const texts = useMemo(() => chosen.map(i => {
+    const {name,text} = rows[i]!
+    return names && name ? {name,text} : {text}
+  }), [chosen, rows, names])
+  const picked = useMemo(() => new Set(chosen), [chosen])
   const heading = title ? safeExcerpt(r.record.name) : '精彩片段'
+  const initial = useRef(true)
+  useLayoutEffect(() => {
+    const box = list.current
+    if (!box) return
+    if (initial.current) {
+      const row = box.querySelector<HTMLElement>('[data-share-index="' + start + '"]')
+      if (row) box.scrollTop = row.offsetTop - Math.max(0, (box.clientHeight - row.offsetHeight) / 2)
+      initial.current = false
+    } else if (before.current !== null) {
+      box.scrollTop += box.scrollHeight - before.current
+      before.current = null
+    }
+  }, [first, start])
+  if (source !== r.messages || start < 0)
+    return <p role="alert">发言内容已更新，请关闭面板后重新选择。</p>
+  function moreAbove() {
+    if (!first || !list.current) return
+    before.current = list.current.scrollHeight
+    setFirst(Math.max(0, first - 48))
+  }
+  function moreBelow() {
+    setEnd(Math.min(rows.length, end + 48))
+  }
+  function toggle(i: number) {
+    setResult('')
+    if (valid && i >= start && i < start + n) {
+      const next = new Set(excluded)
+      if (picked.has(i)) next.add(i)
+      else next.delete(i)
+      setExcluded(next)
+      if (selected.has(i)) {
+        const rest = new Set(selected)
+        rest.delete(i)
+        setSelected(rest)
+      }
+    } else {
+      const next = new Set(selected)
+      if (next.has(i)) next.delete(i)
+      else next.add(i)
+      setSelected(next)
+    }
+  }
   return (
     <>
-      <div className="rc-row">
+      <div className="rc-share-settings">
         <label>
-          从本条起连续{' '}
+          从起点连选{' '}
           <input
             aria-label="连续发言数"
+            inputMode="numeric"
             type="number"
             min={1}
             max={max}
+            disabled={busy}
             value={amount}
             onChange={(e) => {
               setAmount(e.target.value)
+              setExcluded(new Set())
               setResult('')
             }}
-          />{' '}
-          条
+          /> 条
         </label>
-        <button disabled={n >= max} onClick={() => setAmount(String(n + 1))}>
-          ＋
-        </button>
-        <button disabled={n <= 1} onClick={() => setAmount(String(n - 1))}>
-          −
-        </button>
-      </div>
-      <div className="rc-row">
         <label className="check-line">
-          <input type="checkbox" checked={names} onChange={(e) => setNames(e.target.checked)} />
+          <input type="checkbox" disabled={busy} checked={names} onChange={(e) => {setNames(e.target.checked); setResult('')}} />
           团内称呼
         </label>
         <label className="check-line">
-          <input type="checkbox" checked={title} onChange={(e) => setTitle(e.target.checked)} />
+          <input type="checkbox" disabled={busy} checked={title} onChange={(e) => {setTitle(e.target.checked); setResult('')}} />
           场次名称
         </label>
       </div>
-      <small>
-        {r.filters?.simplifyRolls
+      <small className="rc-share-tip">
+        {!valid ? '请输入 1 至 ' + max + ' 之间的条数。' : r.filters.simplifyRolls
           ? '已简化判定描述。'
           : '当前保留原始掷骰描述，可能含团员或群信息。'}
-        {valid && r.messages.slice(start, start + n).some((m) => m.reviewRoll)
-          ? '部分回执归属不明，已隐藏可能的暗骰信息。分享前请核对摘录。'
-          : '已隐藏常见链接、长号码和私人备注，分享前请核对下方预览。'}
+        {chosen.some(i => r.messages[i]?.reviewRoll)
+          ? '部分回执归属不明，已隐藏可能的暗骰信息。'
+          : '已隐藏常见链接、长号码和私人备注。'}
       </small>
-      {valid ? (
-        <div className="rc-quote">
-          <strong>{heading}</strong>
-          {texts.map((t, i) => (
-            <p key={i}>{t}</p>
-          ))}
-        </div>
-      ) : (
-        <p>请输入 1 至 {max} 之间的条数。</p>
-      )}
-      <button
-        disabled={!texts.length || busy}
-        className="rc-accept"
-        onClick={() => run(async () => setResult(await send(heading, texts)))}
-      >
-        {busy ? '正在生成…' : '保存片段长图'}
-      </button>
+      <div className="rc-share-list" ref={list} hidden={preview}
+        onScroll={e => {
+          const box = e.currentTarget
+          if (box.scrollTop < 120) moreAbove()
+          if (box.scrollHeight - box.scrollTop - box.clientHeight < 120) moreBelow()
+        }}>
+        {first > 0 && <button onClick={moreAbove}>更早的发言</button>}
+        {rows.slice(first,end).map(({name,text}, j) => {
+          const i = first + j
+          return (
+            <label key={i} className="rc-share-row" data-share-index={i} data-picked={picked.has(i)}>
+              <input type="checkbox" checked={picked.has(i)} disabled={busy || !text}
+                aria-label={'选择第 ' + (i+1) + ' 条发言'} onChange={() => toggle(i)} />
+              <span>
+                {i === start && <small>起点</small>}
+                {names && name && <b>{name}</b>}
+                <span>{text || '（无可分享的文字）'}</span>
+              </span>
+            </label>
+          )
+        })}
+        {end < rows.length && <button onClick={moreBelow}>更多发言</button>}
+      </div>
+      {preview && <div className="rc-share-preview">
+        <strong>{heading}</strong>
+        {texts.map(({name,text}, i) => <p key={i}>{name && <b>{name}</b>}{text}</p>)}
+      </div>}
+      <div className="rc-row rc-share-actions">
+        <button disabled={busy} onClick={() => r.setSheet(undefined)}>取消</button>
+        <button className="rc-share-count" disabled={!preview && !texts.length} aria-pressed={preview} onClick={() => setPreview(!preview)}>
+          {preview ? '返回选择' : '预览已选 ' + texts.length + ' 条'}
+        </button>
+        <button disabled={!valid || !texts.length || busy} className="rc-accept"
+          onClick={() => run(async () => setResult(await send(heading, texts)))}>
+          {busy ? '正在生成…' : '保存片段长图'}
+        </button>
+      </div>
       {result && <p role="status">{result}</p>}
     </>
   )
@@ -647,6 +721,7 @@ export function ReaderSheet({
   const [deleting, setDeleting] = useState(false)
   const [relink, setRelink] = useState('')
   const pressedInside = useRef(false)
+  const labelControl = useRef<HTMLElement | null>(null)
   const panel = useRef<HTMLElement>(null)
   const draft = r.editing
   const open = r.sheet
@@ -659,6 +734,7 @@ export function ReaderSheet({
     setDeleting(false)
     setRelink('')
     pressedInside.current = false
+    labelControl.current = null
     if (!open) return
     const previous = document.activeElement
     const box = panel.current
@@ -761,13 +837,23 @@ export function ReaderSheet({
   return createPortal(
     <div
       className={'rc-shade body-edit-backdrop' + (open === '排版与阅读' ? ' rc-options' : '')}
-      onPointerDownCapture={() => { pressedInside.current = true }}
+      onPointerDownCapture={() => {
+        labelControl.current = null
+        pressedInside.current = true
+      }}
       onClickCapture={(e) => {
         // A touch held on a message can synthesize a mouse click over the new sheet
         // after the finger lifts. Only a new press or keyboard action belongs to it.
-        if (e.detail && !pressedInside.current) {
+        // A real tap on a label forwards a second click to that label's control.
+        const target = e.target
+        const forwarded = labelControl.current === target
+        labelControl.current = null
+        if (e.detail && !pressedInside.current && !forwarded) {
           e.preventDefault()
           e.stopPropagation()
+        } else if (pressedInside.current && target instanceof Element) {
+          const control = target.closest('label')?.control
+          if (control && control !== target) labelControl.current = control
         }
         pressedInside.current = false
       }}
@@ -776,7 +862,8 @@ export function ReaderSheet({
       }}
     >
       <section
-        className="rc-sheet"
+        className={'rc-sheet' + (open === '分享片段' ? ' rc-share' : open === '标记发言' ? ' rc-mark' : '')}
+        style={r.content.style}
         role="dialog"
         aria-modal="true"
         aria-label={open}
@@ -882,6 +969,7 @@ export function ReaderSheet({
             <div className="rc-quote">{draft.quote}</div>
             <SelectField
               label="标记类型"
+              menuFontSize={r.style.size / 100 + 'rem'}
               value={draft.kind}
               disabled={busy}
               options={visibleCategories.map((kind) => ({ value: kind, label: kind }))}

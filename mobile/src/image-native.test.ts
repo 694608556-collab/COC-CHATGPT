@@ -15,6 +15,7 @@ vi.mock('@capacitor/core', () => ({
 }))
 vi.mock('./data/native', () => ({
   Native: {
+    saveImageToAlbum: vi.fn(async () => ({ status: 'saved' })),
     beginPdfArchive: vi.fn(async () => ({ id: 'owned-stream' })),
     appendPdfArchive: vi.fn(async () => {}),
     finishExportArchive: vi.fn(async () => ({ name: '长图.png', uri: 'archive://image' })),
@@ -29,13 +30,14 @@ afterEach(() => {
 
 it('角色卡及年度报告提交本地生成日，最近保存显示归档避让后的实际文件', async () => {
   const notices: CustomEvent[] = []
+  vi.stubGlobal('localStorage', { getItem: () => null })
   vi.stubGlobal('window', { dispatchEvent: (e: CustomEvent) => notices.push(e) })
   vi.useFakeTimers({ toFake: ['Date'] }).setSystemTime(new Date(2026, 8, 2, 0, 3))
   const write = vi.mocked(Native.finishExportArchive)
   await saveCharacterImage(createEmptyCharacter({ name: '林岚', edition: 7, moduleIds: [] }), [])
   expect(write.mock.calls[0]![0].name).toBe('20260902-COC-林岚-角色卡.png')
   for (const personal of [false, true]) {
-    const title = '我的跑团报告 · 2025 年'
+    const title = personal ? '我的跑团报告 · 2025 年' : '跑团报告 · 2025 年'
     const stem = '20260902-COC-' + title + (personal ? '-个人' : '-全桌')
     const actual = {
       name: stem + ' (2).png',
@@ -57,7 +59,11 @@ it('角色卡及年度报告提交本地生成日，最近保存显示归档避�
       })
     ).resolves.toContain(actual.name)
     expect(write.mock.calls[write.mock.calls.length - 1]![0].name).toBe(stem + '.png')
-    expect(notices[notices.length - 1]?.detail).toEqual(actual)
+    expect(notices[notices.length - 1]?.detail).toEqual({
+      ...actual,
+      imageMessage: '长图已保存至相簿和归档目录'
+    })
+    expect(Native.saveImageToAlbum).toHaveBeenLastCalledWith({ uri: actual.uri })
   }
 })
 

@@ -11,7 +11,7 @@ const starPoints = [
   [0, -6]
 ] as const
 
-/** Fixed 1080px artwork. The same geometry must be replayed for every 384px PNG strip. */
+/** Replay the same 1080-unit artwork for every strip at the output scale. */
 export function drawStarHeader(c: CanvasRenderingContext2D, height: number, titleRight: number) {
   c.save()
   c.beginPath()

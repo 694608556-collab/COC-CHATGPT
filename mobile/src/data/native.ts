@@ -235,4 +235,6 @@ export interface LogbookPort extends BackupStreamPort, TableStreamPort {
   }): Promise<SavedDocument>
 }
 
-export const Native = registerPlugin<LogbookPort & import('./presentation').PresentationPort>('Logbook')
+export const Native = registerPlugin<
+  LogbookPort & import('./presentation').PresentationPort & import('./image-album').ImageAlbumPort
+>('Logbook')

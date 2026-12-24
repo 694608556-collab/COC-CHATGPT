@@ -52,8 +52,8 @@ async function openReport(page: Page) {
   const picker = panel.getByRole('combobox', { name: '档案栏目' })
   if (await picker.isVisible()) {
     await picker.click()
-    await page.getByRole('option', { name: '年度报告', exact: true }).click()
-  } else await button(panel, '年度报告').click()
+    await page.getByRole('option', { name: '跑团报告', exact: true }).click()
+  } else await button(panel, '跑团报告').click()
   await expect(button(panel, '全桌统计')).toHaveAttribute('aria-pressed', 'true')
   return panel
 }
@@ -78,6 +78,24 @@ async function checkPreviewDesign(report: Locator, sessions: number) {
       })
     )
     .toBeLessThan(2)
+  await expect(block).toHaveCSS('gap', '8px')
+  await expect(block.locator('.annual-pair').first()).toHaveCSS('column-gap', '8px')
+  // The center is painted, but all pixels outside the star must stay transparent.
+  const isolatedStar = await divider.evaluate((el) => {
+    const canvas = el as HTMLCanvasElement
+    const { width, height } = canvas
+    const { data } = canvas.getContext('2d')!.getImageData(0, 0, width, height)
+    const halfW = Math.ceil((6 * width) / canvas.clientWidth) + 1
+    const halfH = Math.ceil((8 * height) / canvas.clientHeight) + 1
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        if (Math.abs(x - width / 2) <= halfW && Math.abs(y - height / 2) <= halfH) continue
+        if (data[4 * (y * width + x) + 3]) return false
+      }
+    }
+    return true
+  })
+  expect(isolatedStar).toBe(true)
   const style = await report.evaluate((el) => {
     const get = (selector: string) => getComputedStyle(el.querySelector(selector)!)
     const rect = (selector: string) => el.querySelector(selector)!.getBoundingClientRect()
@@ -123,6 +141,7 @@ async function exercise(page: Page) {
   const report = panel.locator('.annual-preview')
   const generate = button(panel, '生成报告')
   await generate.click()
+  await expect(report.locator('h3')).toHaveText('跑团报告 · 2026 年')
   await expect(report.locator('.annual-count')).toHaveText('全桌共 3 场 · 6 次明骰')
   await expect(report.locator('.annual-detail')).toHaveText('D100 明骰 4 次，占比按 4 次可判定结果计算')
   await expect(report.locator('.annual-grade b')).toHaveText([
@@ -133,6 +152,17 @@ async function exercise(page: Page) {
   ])
   await expect(report.locator('.annual-grade span')).toHaveText(Array(4).fill('25.0%'))
   await expect(report).toContainText('发言最多的人员')
+  const speaker = report.locator('p').filter({ hasText: '发言最多的人员' })
+  for (const part of ['b', '.annual-stat-value']) {
+    const month = report.locator('.annual-peak').locator(part)
+    const expected = await month.evaluate((el) => {
+      const { fontSize, fontWeight, color } = getComputedStyle(el)
+      return { fontSize, fontWeight, color }
+    })
+    await expect(speaker.locator(part)).toHaveCSS('font-size', expected.fontSize)
+    await expect(speaker.locator(part)).toHaveCSS('font-weight', expected.fontWeight)
+    await expect(speaker.locator(part)).toHaveCSS('color', expected.color)
+  }
   await expect(report.locator('.annual-word-value')).toHaveText(['12 字', '0 字', '12 字'])
   await expect(report.locator('.annual-word-total')).toContainText('全桌合计')
   await expect(report.locator('.annual-words h4')).toHaveText('场内发言统计')
@@ -164,6 +194,7 @@ async function exercise(page: Page) {
   expect(Math.max(...centers)).toBeLessThanOrEqual(1)
   await page.screenshot({ path: test.info().outputPath('roles.png'), animations: 'disabled' })
   await generate.click()
+  await expect(report.locator('h3')).toHaveText('我的跑团报告 · 2026 年')
   await expect(report.locator('.annual-count')).toHaveText('个人共 1 场 · 4 次明骰')
   await expect(report.locator('.annual-word-value')).toHaveText(['8 字', '8 字'])
   await expect(report.locator('.annual-word-total')).toContainText('个人合计')
@@ -272,7 +303,8 @@ async function remembered(page: Page) {
 function checkPNG(name: string, bytes: Buffer) {
   expect(name).toMatch(/^\d{8}-COC-我的跑团报告 · 2026 年-个人\.png$/u)
   expect(bytes.subarray(0, 8).toString('hex')).toBe('89504e470d0a1a0a')
-  expect(bytes.readUInt32BE(16)).toBe(1080)
+  expect(bytes.readUInt32BE(16)).toBe(2160)
+  expect(bytes.readUInt32BE(20) % 2).toBe(0)
   expect(bytes.toString('latin1', 41, 41 + bytes.readUInt32BE(33))).toContain(
     '4 Point Stars by Steve Schoger'
   )

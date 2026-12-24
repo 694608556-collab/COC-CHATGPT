@@ -14,6 +14,7 @@ import {
   reportContent,
   reportDetail,
   reportGrades,
+  reportHeading,
   reportPeakLabel,
   reportSummary,
   wordCountLabel,
@@ -308,11 +309,11 @@ function ReportDivider() {
 
 function ReportPreview({ report, onSave }: { report: AnnualPreview; onSave: () => void }) {
   const grades = reportGrades(report)
+  const { name, period } = reportHeading(report)
   return (
     <article className="annual-preview" aria-live="polite">
       <h3>
-        我的跑团报告{' '}
-        <span style={{ whiteSpace: 'nowrap' }}>· {report.year ? report.year + ' 年' : '历年合计'}</span>
+        {name} <span style={{ whiteSpace: 'nowrap' }}>· {period}</span>
       </h3>
       {report.modules.map((m, i) => (
         <div
@@ -369,14 +370,15 @@ function ReportPreview({ report, onSave }: { report: AnnualPreview; onSave: () =
         </section>
       )}
       {report.peak && (
-        <p className="annual-peak">
+        <p className="annual-stat-row annual-peak">
           <b>最活跃月份</b>
           <span className="annual-stat-value">{reportPeakLabel(report.peak)}</span>
         </p>
       )}
       {report.person && !report.personal && (
-        <p>
-          发言最多的人员&emsp;<span className="annual-stat-value">{report.person}</span>
+        <p className="annual-stat-row">
+          <b>发言最多的人员</b>
+          <span className="annual-stat-value">{report.person}</span>
         </p>
       )}
       <button className="jr-primary" onClick={onSave}>

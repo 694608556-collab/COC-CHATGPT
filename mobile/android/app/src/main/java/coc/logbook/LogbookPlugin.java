@@ -15,8 +15,11 @@ import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
+import com.getcapacitor.PermissionState;
 import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
+import com.getcapacitor.annotation.Permission;
+import com.getcapacitor.annotation.PermissionCallback;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -31,9 +34,13 @@ import java.net.HttpURLConnection;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-/** Local app bridge. Uses SAF grants and private SQLite, never root or broad storage permissions. */
-@CapacitorPlugin(name = "Logbook")
+/** Archives use SAF grants. Only the optional gallery copy on Android 9 needs legacy write access. */
+@CapacitorPlugin(name = "Logbook", permissions = {
+    @Permission(alias = "legacyAlbum", strings = {android.Manifest.permission.WRITE_EXTERNAL_STORAGE})
+})
 public final class LogbookPlugin extends Plugin {
+    private final android.os.CancellationSignal albumCancellation = new android.os.CancellationSignal();
+    private final java.util.concurrent.atomic.AtomicBoolean albumBusy = new java.util.concurrent.atomic.AtomicBoolean();
     private static final Set<String> ACTIVE_PUBLICATIONS = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private LogbookDatabase database;
     private ArchiveRegistry archives;
@@ -73,6 +80,7 @@ public final class LogbookPlugin extends Plugin {
         },"coc-import-code-warm");warm.setDaemon(true);warm.start();
     }
     @Override protected void handleOnDestroy() {
+        albumCancellation.cancel();
         tableCodeWarm.cancel();
         importWarmCancellation.cancel();
         networkQueue.close(); backupWriter.shutdown();
@@ -875,6 +883,58 @@ public final class LogbookPlugin extends Plugin {
             return item;
         }
         throw new IllegalArgumentException("仅打开或分享本应用创建并校验的文件。");
+    }
+    /** The archive transaction has already committed. Never remove it on gallery errors. */
+    @PluginMethod public void saveImageToAlbum(PluginCall call) {
+        if (!albumBusy.compareAndSet(false, true)) {
+            call.resolve(new JSObject().put("status", "failed"));
+            return;
+        }
+        saveAlbumCopy(call, true);
+    }
+    @PermissionCallback private void albumPermissionResult(PluginCall call) {
+        if (call != null) saveAlbumCopy(call, false);
+        else albumBusy.set(false);
+    }
+    private void finishAlbumCopy(PluginCall call, String status) {
+        albumBusy.set(false);
+        call.resolve(new JSObject().put("status", status));
+    }
+    // On Android 10+ our MediaStore rows need no permission. On 9, never auto-prompt
+    // after a refusal, even when the OS would allow another prompt with a rationale.
+    static PermissionState albumAccess(boolean allowPrompt, java.util.function.Supplier<PermissionState> legacy) {
+        if (android.os.Build.VERSION.SDK_INT >= 29) return PermissionState.GRANTED;
+        PermissionState state = legacy.get();
+        if (state == PermissionState.GRANTED || (allowPrompt && state == PermissionState.PROMPT)) return state;
+        return PermissionState.DENIED;
+    }
+    private void saveAlbumCopy(PluginCall call, boolean allowPrompt) {
+        execute(() -> {
+            try {
+                albumCancellation.throwIfCanceled();
+                String uri = call.getString("uri", "");
+                Uri tree = Uri.parse(prefs().getString("tree", ""));
+                validateTree(tree);
+                requireArchivePermission(tree.toString());
+                AlbumImage image = new AlbumImage(uri, tree, knownDocument(uri));
+                PermissionState permission = albumAccess(allowPrompt, () -> getPermissionState("legacyAlbum"));
+                if (permission == PermissionState.PROMPT) {
+                    getActivity().runOnUiThread(() -> {
+                        try {
+                            albumCancellation.throwIfCanceled();
+                            requestPermissionForAlias("legacyAlbum", call, "albumPermissionResult");
+                        } catch (RuntimeException error) { finishAlbumCopy(call, "failed"); }
+                    });
+                    return;
+                }
+                if (permission == PermissionState.DENIED) {
+                    finishAlbumCopy(call, "denied");
+                    return;
+                }
+                image.publish(getContext().getContentResolver(), albumCancellation);
+                finishAlbumCopy(call, "saved");
+            } catch (Exception | OutOfMemoryError error) { finishAlbumCopy(call, "failed"); }
+        });
     }
     @PluginMethod public void openDocument(PluginCall call) { launchDocument(call, false); }
     @PluginMethod public void readDocument(PluginCall call) {

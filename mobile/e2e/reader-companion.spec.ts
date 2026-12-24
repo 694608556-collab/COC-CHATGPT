@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
+import { readFile } from 'node:fs/promises'
 import { expandModules } from './helpers'
 
 /** Resolve a visible, stationary hit target after WebKit finishes following a page jump. */
@@ -246,6 +247,16 @@ test('旧版同一条发言的书签和批注都能定位编辑，升级后备�
   await expect(preview).toContainText('铜钥匙')
   await expect(preview).not.toContainText('补充后的私人想法')
   await expect(preview).not.toContainText('先前定位')
+  const downloaded = page.waitForEvent('download')
+  await preview.getByRole('button', { name: '保存片段长图' }).click()
+  const file = await downloaded
+  expect(file.suggestedFilename()).toBe('COC-精彩片段.png')
+  const png = await readFile(await file.path())
+  expect(png.subarray(0, 8).toString('hex')).toBe('89504e470d0a1a0a')
+  expect(png.readUInt32BE(16)).toBe(2160)
+  expect(png.readUInt32BE(20) % 2).toBe(0)
+  expect(png.toString('ascii', 37, 41)).toBe('tEXt')
+  expect(png.toString('latin1', 41, 41 + png.readUInt32BE(33))).toContain('4 Point Stars by Steve Schoger')
 })
 
 test('深色大字号时阅读与导出控件不会溢出，关闭导出后回到原记录', async ({ page }, info) => {

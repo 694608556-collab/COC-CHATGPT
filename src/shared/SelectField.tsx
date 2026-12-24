@@ -21,6 +21,8 @@ interface SelectFieldProps {
   options: SelectOption[]
   /** 无匹配选项时的提示，不添加到可选列表。 */
   placeholder?: string
+  /** 独立渲染的选项弹层与调用方保持同一字号。 */
+  menuFontSize?: string
   /** 是否禁用，类型为 boolean | undefined。 */
   disabled?: boolean
   /** 确认选择后的回调；返回 void，不直接写入数据。 */
@@ -226,6 +228,7 @@ export function SelectField(props: SelectFieldProps) {
             id={id + '-options'}
             ref={list}
             className="dropdown-options"
+            style={{ fontSize: props.menuFontSize }}
             data-app-dropdown
             role="listbox"
             aria-label={props.label}

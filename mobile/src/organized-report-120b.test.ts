@@ -83,7 +83,8 @@ describe('年度报告和中文长图', () => {
       person: '小雪 [号码已隐藏] · 10521 条',
       peak: '2026-02 · 2 场'
     })
-    expect(reportContent(report).title).toBe('我的跑团报告 · 2026 年')
+    expect(reportContent(report).title).toBe('跑团报告 · 2026 年')
+    expect(reportContent({ ...report, personal: true }).title).toBe('我的跑团报告 · 2026 年')
     expect(reportScope(modules, records, ['B']).entries).toHaveLength(2)
     expect(reportScope(modules, records, ['C']).entries).toHaveLength(0)
   })
