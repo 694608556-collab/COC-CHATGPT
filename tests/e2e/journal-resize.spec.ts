@@ -53,9 +53,9 @@ async function resizeJournal(large: boolean) {
     }
     await button('跑团档案').click()
     const metrics = []
-    for (const section of ['跑团日历', '年度报告']) {
+    for (const section of ['跑团日历', '跑团报告']) {
       await open(section)
-      if (section === '年度报告') {
+      if (section === '跑团报告') {
         await button('生成报告').click()
         await expect(panel.locator('.annual-preview')).toBeVisible()
       } else {

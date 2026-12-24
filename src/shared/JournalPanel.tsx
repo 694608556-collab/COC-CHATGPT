@@ -66,7 +66,7 @@ const tabs = [
   '线索簿',
   '调查员生涯',
   '跑团日历',
-  '年度报告',
+  '跑团报告',
   '修改历史',
   '跨端合并'
 ] as const
@@ -465,7 +465,7 @@ export function JournalPanel(p: Props) {
             disabled={busy}
             onChange={(v) => go(v as Tab)}
           />
-          {!['调查员生涯', '修改历史', '年度报告'].includes(tab) && scope()}
+          {!['调查员生涯', '修改历史', '跑团报告'].includes(tab) && scope()}
         </div>
         <button
           type="button"
@@ -915,7 +915,7 @@ export function JournalPanel(p: Props) {
               )}
             </>
           )}
-          {tab === '年度报告' && (
+          {tab === '跑团报告' && (
             <AnnualReportPanel
               library={library}
               walk={walk}

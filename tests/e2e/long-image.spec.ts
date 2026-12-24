@@ -2,7 +2,8 @@ import { test, expect, _electron as electron } from '@playwright/test'
 import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
-import { inflateSync } from 'node:zlib'
+import { Readable } from 'node:stream'
+import { createInflate } from 'node:zlib'
 import { mainWindow } from './main-window'
 
 test('角色卡长图单击归档并回读，重复导出不覆盖原图', async () => {
@@ -85,15 +86,24 @@ test('角色卡长图单击归档并回读，重复导出不覆盖原图', async
       )
       const width = png.readUInt32BE(16),
         height = png.readUInt32BE(20)
-      expect(width).toBe(1080)
-      expect(height).toBeGreaterThan(firstPath.length === 1 ? 1200 : 5500)
+      expect(width).toBe(2160)
+      expect(height % 2).toBe(0)
+      expect(height).toBeGreaterThan((firstPath.length === 1 ? 1200 : 5500) * 2)
       const chunks: Buffer[] = []
       for (let pos = 8; pos < png.length; ) {
         const end = pos + 8 + png.readUInt32BE(pos)
         if (png.toString('ascii', pos + 4, pos + 8) === 'IDAT') chunks.push(png.subarray(pos + 8, end))
         pos = end + 4
       }
-      expect(inflateSync(Buffer.concat(chunks)).length).toBe(height * (1 + width * 3))
+      const stride = 1 + width * 3
+      let decoded = 0
+      for await (const block of Readable.from(chunks).pipe(createInflate({ chunkSize: 65536 }))) {
+        for (let offset = (stride - (decoded % stride)) % stride; offset < block.length; offset += stride) {
+          if (block[offset] !== 1) throw new Error('角色卡长图的行过滤标记有误')
+        }
+        decoded += block.length
+      }
+      expect(decoded).toBe(height * stride)
     }
     expect(firstPath[0]).not.toBe(firstPath[1])
     expect(firstPath[1]).toBe(firstPath[0]!.replace('.png', ' (2).png'))

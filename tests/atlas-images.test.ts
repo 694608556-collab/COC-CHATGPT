@@ -16,7 +16,7 @@ import {
 import type { ModuleRecord } from '../src/shared/types'
 
 function render(content: ImageContent) {
-  const written: { s: string; left: number; right: number; y: number; face: string }[] = []
+  const written: { s: string; left: number; right: number; y: number; face: string; color: string }[] = []
   const dots: number[][] = []
   const gradient = () => ({ addColorStop() {} })
   const width = (s: string) => {
@@ -33,7 +33,7 @@ function render(content: ImageContent) {
         dots.push(args)
       },
       fillText(s: string, left: number, y: number) {
-        written.push({ s, left, y, right: left + width(s), face: ctx.font })
+        written.push({ s, left, y, right: left + width(s), face: ctx.font, color: String(ctx.fillStyle) })
       }
     },
     { get: (obj, key) => Reflect.get(obj, key) ?? (() => {}) }
@@ -84,7 +84,27 @@ describe('星轨档案和紧凑基本资料', () => {
     expect(stars.length).toBeGreaterThan(80)
     expect(stars).toEqual(render(report).dots)
     expect(render(excerpt).dots).toEqual([])
-    expect(render(report).find('我的跑团报告 · 2026 年').face).toMatch(/^700 62px/)
+    expect(render(report).find('跑团报告 · 2026 年').face).toMatch(/^700 62px/)
+  })
+
+  it('精彩片段与档案共用星图，称呼和正文同字号，匿名与多行正文不误当称呼', () => {
+    const excerpt = textContent('精彩片段', [
+      { name: 'KP', text: '第一行\n第二行' },
+      { text: '匿名正文' },
+      { name: '调查员', text: '第三句' }
+    ])
+    const { dots, find } = render(excerpt)
+    expect(hasStarHeader(excerpt)).toBe(true)
+    expect(dots).toEqual(render(reportContent(fixture)).dots)
+    for (const name of ['KP', '调查员']) {
+      expect(find(name).color).toBe('#6541d7')
+      expect(find(name).face).toMatch(/^600 33px/)
+    }
+    for (const line of ['第一行', '第二行', '匿名正文', '第三句']) {
+      expect(find(line).color).toBe('#24223d')
+      expect(find(line).face).toMatch(/^400 33px/)
+    }
+    expect(find('匿名正文').y - find('第二行').y).toBeGreaterThan(find('第二行').y - find('第一行').y)
   })
 
   it('职业年龄、性别居住地配对，关联模组独占一行', () => {
@@ -130,6 +150,19 @@ describe('星轨档案和紧凑基本资料', () => {
 })
 
 describe('年度报告统计排版', () => {
+  it.each([true, false])('紧凑骰点区在两行两列之间均保留 16 像素，个人模式 %s', (personal) => {
+    const { find } = render(reportContent({ ...fixture, personal }))
+    const left = find('成功')
+    const right = find('失败')
+    const below = find('大成功')
+    const last = find('大失败')
+    const innerPadding = 26
+    const tileHeight = 128
+    expect(right.left - find('342 次').right - 2 * innerPadding).toBe(16)
+    expect(below.y - left.y - tileHeight).toBe(16)
+    expect([last.left, last.y]).toEqual([right.left, below.y])
+  })
+
   it('只按四类已判定结果计算百分比，非 D100 和未定 D100 仅进入总计', () => {
     expect(reportSummary(fixture)).toBe('全桌共 26 场 · 700 次明骰')
     expect(reportDetail(fixture)).toContain('D100 明骰 608 次')
@@ -173,6 +206,38 @@ describe('年度报告统计排版', () => {
     for (const name of [...names, personal.modules[0]!.name]) expect(strings).toContain(name)
     expect(Math.max(...leftArea.map((r) => r.right))).toBeLessThan(find('已结团').left)
     expect(find('已结团').right).toBeLessThan(find('23 场').left)
+  })
+
+  it.each([true, false])('长图底部的数值沿用合计的紫色，标签保持深色，个人模式 %s', (personal) => {
+    const { find } = render(reportContent({ ...fixture, personal, words: 12345 }))
+    const label = find(personal ? '个人合计' : '全桌合计')
+    const total = find('12,345 字')
+    expect(total.color).toBe('#6541d7')
+    expect(label.color).toBe('#24223d')
+    expect(find('最活跃月份').color).toBe(label.color)
+    expect(find('2026年7月 · 10 场').color).toBe(total.color)
+    if (personal) {
+      expect(find(fixture.person)).toBeUndefined()
+    } else {
+      expect(find('发言最多的人员').color).toBe(label.color)
+      expect(find(fixture.person).color).toBe(total.color)
+    }
+  })
+
+  it('全桌长图中发言最多的人员与月份同字号、同字重、同颜色，长称呼保持右对齐', () => {
+    for (const person of ['KP · 87 条', '调查员'.repeat(20) + ' · 12345 条']) {
+      const { find, written } = render(reportContent({ ...fixture, person }))
+      const month = find('最活跃月份')
+      const date = find('2026年7月 · 10 场')
+      const label = find('发言最多的人员')
+      expect(label).toMatchObject({ left: month.left, face: month.face, color: month.color })
+      const lines = written.filter((row) => row.y >= label.y && row.s !== label.s && row.right === date.right)
+      expect(lines.map((line) => line.s).join('')).toBe(person)
+      for (const line of lines) {
+        expect(line).toMatchObject({ face: date.face, color: date.color })
+        expect(line.left).toBeGreaterThan(label.right)
+      }
+    }
   })
 
   it('文字、次数、百分比和发言统计按各自所在行对齐，月份只调整展示', () => {

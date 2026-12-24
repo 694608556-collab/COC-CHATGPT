@@ -86,7 +86,8 @@ async function savedImage(page: Page, directory: string, ownerId: string, file: 
   const bytes = fs.readFileSync(entry!.path)
   expect(createHash('sha256').update(bytes).digest('hex')).toBe(entry!.hash)
   expect(bytes.subarray(0, 8).toString('hex')).toBe('89504e470d0a1a0a')
-  expect(bytes.readUInt32BE(16)).toBe(1080)
+  expect(bytes.readUInt32BE(16)).toBe(2160)
+  expect(bytes.readUInt32BE(20) % 2).toBe(0)
   fs.writeFileSync(test.info().outputPath(file), bytes)
   return bytes
 }
@@ -283,7 +284,7 @@ test('生成长图紧邻第七版，右下角归档提示允许查看和关闭�
     await close.click()
     await expect(toast).toHaveCount(0)
     const png = await savedImage(page, dir, id, 'investigator.png')
-    expect(png.readUInt32BE(20)).toBeGreaterThan(1200)
+    expect(png.readUInt32BE(20)).toBeGreaterThan(1200 * 2)
     await button(dialog, '取消').click()
     expect(await page.evaluate(async () => (await window.coc.app.snapshot()).characters[0]!.story)).toBe('')
   })
@@ -400,7 +401,7 @@ test('年度多模组预览与实际长图展示状态和本年场数，未开�
     await page.reload()
     await button(page, '跑团档案').click()
     const panel = page.getByRole('region', { name: '跑团档案' })
-    await button(panel, '年度报告').click()
+    await button(panel, '跑团报告').click()
     const scope = panel.locator('.annual-scope')
     await scope.locator('summary').click()
     await expect(scope.getByRole('checkbox', { name: waiting })).toHaveCount(0)
@@ -413,7 +414,7 @@ test('年度多模组预览与实际长图展示状态和本年场数，未开�
     await button(panel, '生成报告').click()
     const report = panel.locator('.annual-preview')
     const title = report.locator('h3')
-    await expect(title).toHaveText('我的跑团报告 · 2026 年')
+    await expect(title).toHaveText('跑团报告 · 2026 年')
     const titleSize = await title.evaluate((el) => getComputedStyle(el).fontSize)
     await expect(title.locator('span')).toHaveCSS('font-size', titleSize)
     await expect(report.locator('.annual-row')).toHaveCount(2)
@@ -468,7 +469,7 @@ test('年度多模组预览与实际长图展示状态和本年场数，未开�
     const png = await savedImage(page, dir, 'long-image', 'annual-report.png')
     expect(png.toString('ascii', 37, 41)).toBe('tEXt')
     const archive = path.join(dir, 'archive')
-    const annualFile = fs.readdirSync(archive).find((name) => /^\d{8}-COC-我的跑团报告 · 2026 年-全桌\.png$/.test(name))
+    const annualFile = fs.readdirSync(archive).find((name) => /^\d{8}-COC-跑团报告 · 2026 年-全桌\.png$/.test(name))
     expect(annualFile).toBeDefined()
     await button(report, '保存报告长图').click()
     await expect(feedback).toBeVisible()
@@ -506,10 +507,11 @@ test('年度多模组预览与实际长图展示状态和本年场数，未开�
       }
       return result
     }, png.toString('base64'))
-    expect(counts.running).toBeGreaterThan(2000)
-    expect(counts.finished).toBeGreaterThan(2000)
-    expect(counts.success).toBeGreaterThan(24000)
-    expect(counts.failure).toBeGreaterThan(24000)
+    const areaScale = 2 ** 2
+    expect(counts.running).toBeGreaterThan(2000 * areaScale)
+    expect(counts.finished).toBeGreaterThan(2000 * areaScale)
+    expect(counts.success).toBeGreaterThan(24000 * areaScale)
+    expect(counts.failure).toBeGreaterThan(24000 * areaScale)
   })
 })
 

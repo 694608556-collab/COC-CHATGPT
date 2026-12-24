@@ -7,6 +7,12 @@ import {
   type ReportImage
 } from './image-layout'
 
+// Keep the original line breaks and coordinates. Rasterize text and paths at
+// twice the density, with no more pixels per canvas than the old 1080 × 384.
+const pngScale = 2
+export const pngWidth = imageWidth * pngScale
+const strip = 384 / pngScale
+
 // A fixed, ASCII-only PNG tEXt payload. No personal log data or source file paths.
 export const starCredit =
   'Comment\0Adapted from 4 Point Stars by Steve Schoger, https://heropatterns.com/ (CC BY 4.0, https://creativecommons.org/licenses/by/4.0/). Recolored, scaled and arranged in a new star map.'
@@ -36,12 +42,12 @@ function chunk(name: string, payload: Uint8Array): Uint8Array {
 
 /** Use horizontal deltas for each opaque RGB scanline. */
 function filterRows(rgba: Uint8ClampedArray, height: number) {
-  const pixels = new Uint8Array((1 + imageWidth * 3) * height)
+  const pixels = new Uint8Array((1 + pngWidth * 3) * height)
   let pos = 0,
     source = 0
   for (let row = 0; row < height; row++) {
     pixels[pos++] = 1
-    for (let x = 0; x < imageWidth; x++) {
+    for (let x = 0; x < pngWidth; x++) {
       for (let channel = 0; channel < 3; channel++) {
         pixels[pos++] = rgba[source]! - (x === 0 ? 0 : rgba[source - 4]!)
         source++
@@ -67,18 +73,18 @@ export async function makePng(content: ImageContent, deflate: Deflater): Promise
     )
   }
   const canvas = document.createElement('canvas')
-  const strip = 384
-  canvas.width = imageWidth
+  canvas.width = pngWidth
   canvas.height = strip
   try {
     const ctx = canvas.getContext('2d', { willReadFrequently: true })
     if (!ctx) throw new Error('无法创建画布，请释放内存后重试。')
-    const { height, ops } = planImage(ctx, content)
-    if (!Number.isSafeInteger(height) || height < 1 || height > 0x7fffffff)
+    const { height: layoutHeight, ops } = planImage(ctx, content)
+    const height = layoutHeight * pngScale
+    if (!Number.isSafeInteger(layoutHeight) || layoutHeight < 1 || height > 0x7fffffff)
       throw new Error('长图高度超出 PNG 格式范围，文件未保存。')
     const header = new Uint8Array(13)
     const view = new DataView(header.buffer)
-    view.setUint32(0, imageWidth)
+    view.setUint32(0, pngWidth)
     view.setUint32(4, height)
     header.set([8, 2], 8)
     const parts = [Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10), chunk('IHDR', header)]
@@ -90,8 +96,8 @@ export async function makePng(content: ImageContent, deflate: Deflater): Promise
     const bands = Array.from({ length: Math.ceil(height / strip) }, () => [] as typeof ops)
     for (const op of ops) {
       for (
-        let index = Math.max(0, Math.floor(op.y / strip));
-        index * strip < Math.min(op.end, height);
+        let index = Math.max(0, Math.floor((op.y * pngScale) / strip));
+        index * strip < Math.min(op.end * pngScale, height);
         index++
       ) {
         bands[index]!.push(op)
@@ -102,13 +108,14 @@ export async function makePng(content: ImageContent, deflate: Deflater): Promise
       const top = index * strip,
         rows = Math.min(strip, height - top)
       ctx.fillStyle = '#ffffff'
-      ctx.fillRect(0, 0, imageWidth, strip)
+      ctx.fillRect(0, 0, pngWidth, strip)
       ctx.save()
       ctx.translate(0, -top)
+      ctx.scale(pngScale, pngScale)
       for (const op of bands[index]!) op.draw(ctx)
       ctx.restore()
       await encoder.push(
-        filterRows(ctx.getImageData(0, 0, imageWidth, rows).data, rows),
+        filterRows(ctx.getImageData(0, 0, pngWidth, rows).data, rows),
         top + rows === height
       )
       if (performance.now() - pause > 20) {
@@ -137,7 +144,7 @@ export function reportImageTitle(report: ReportImage) {
 /** Keep the card/report suffix even for long names. Other shared clips retain their original names. */
 export function imageName(title: string, generatedAt = new Date()) {
   const label = title.trim()
-  const suffix = label.match(/-角色卡$|^我的跑团报告 · .+(-全桌|-个人)$/u)
+  const suffix = label.match(/-角色卡$|^(?:我的)?跑团报告 · .+(-全桌|-个人)$/u)
   const kind = suffix?.[1] ?? suffix?.[0] ?? ''
   const date = kind
     ? String(generatedAt.getFullYear()).padStart(4, '0') +

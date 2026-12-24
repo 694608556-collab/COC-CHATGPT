@@ -209,7 +209,7 @@
   position: relative;
   display: grid;
   grid-template-rows: repeat(2, 1fr);
-  gap: 20px;
+  gap: 8px;
   margin: 10px 0;
   font-variant-numeric: tabular-nums;
 }
@@ -282,7 +282,7 @@
 }
 .annual-word-row,
 .annual-word-total,
-.jr-panel .annual-peak {
+.jr-panel .annual-stat-row {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -294,7 +294,7 @@
   flex: 1 1 7em;
 }
 .annual-word-value,
-.jr-panel .annual-peak .annual-stat-value {
+.jr-panel .annual-stat-row .annual-stat-value {
   flex: none;
   max-width: 100%;
   margin-inline-start: auto;
@@ -307,13 +307,13 @@
   margin-top: 6px;
   padding-top: 10px;
 }
-.jr-panel .annual-peak {
+.jr-panel .annual-stat-row {
   color: var(--text);
   line-height: inherit;
   font-variant-numeric: tabular-nums;
 }
 .annual-word-total .annual-word-value,
-.jr-panel .annual-peak .annual-stat-value {
+.jr-panel .annual-stat-row .annual-stat-value {
   font-weight: 700;
   color: var(--accent);
 }

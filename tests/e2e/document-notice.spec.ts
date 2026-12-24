@@ -201,8 +201,8 @@ test('长短模组名及同模组多角色按真实字体绘制在个人长图�
     const picker = panel.getByRole('combobox', { name: '档案栏目' })
     if (await picker.isVisible()) {
       await picker.click()
-      await page.getByRole('option', { name: '年度报告', exact: true }).click()
-    } else await button(page, '年度报告').click()
+      await page.getByRole('option', { name: '跑团报告', exact: true }).click()
+    } else await button(page, '跑团报告').click()
     await button(page, '个人统计').click()
     for (const item of cases) {
       const group = panel.locator('.annual-pcs').filter({ hasText: item.name })

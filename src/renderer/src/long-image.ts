@@ -1,5 +1,5 @@
 import type { CharacterData, ModuleRecord } from '../../shared/types'
-import { cardContent, textContent, reportContent, type ReportImage } from '../../shared/image-layout'
+import { cardContent, textContent, reportContent, type ExcerptLine, type ReportImage } from '../../shared/image-layout'
 import { makePng, reportImageTitle, type Deflater } from '../../shared/image-png'
 
 const deflate: Deflater = (emit) => {
@@ -28,7 +28,7 @@ export async function saveReportImage(report: ReportImage) {
   return window.coc.files.saveImage(reportImageTitle(report), bytes)
 }
 
-export async function saveTextImage(title: string, lines: string[]): Promise<string> {
+export async function saveTextImage(title: string, lines: string[] | ExcerptLine[]): Promise<string> {
   const bytes = await makePng(textContent(title, lines), deflate)
   const entry = await window.coc.files.saveImage(title, bytes)
   return '长图已保存至 ' + entry.path

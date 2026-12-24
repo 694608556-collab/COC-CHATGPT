@@ -6,7 +6,7 @@ import { archiveImage, checkImage } from '../src/main/image-archive'
 import { starCredit } from '../src/shared/image-png'
 import type { AppRepository } from '../src/main/repository'
 
-function makeFixture(credits: string[] = [], trailing = false) {
+function makeFixture(credits: string[] = [], trailing = false, width = 1080) {
   function block(name: string, bytes: Buffer) {
     const frame = Buffer.alloc(bytes.length + 12)
     frame.writeUInt32BE(bytes.length)
@@ -16,7 +16,7 @@ function makeFixture(credits: string[] = [], trailing = false) {
     return frame
   }
   const header = Buffer.alloc(13)
-  header.writeUInt32BE(1080)
+  header.writeUInt32BE(width)
   header.writeUInt32BE(1, 4)
   header[8] = 8
   header[9] = 2
@@ -25,11 +25,21 @@ function makeFixture(credits: string[] = [], trailing = false) {
     Buffer.from('89504e470d0a1a0a', 'hex'),
     block('IHDR', header),
     ...(trailing ? [] : notes),
-    block('IDAT', deflateSync(Buffer.alloc(1 + 1080 * 3))),
+    block('IDAT', deflateSync(Buffer.alloc(1 + width * 3))),
     ...(trailing ? notes : []),
     block('IEND', Buffer.alloc(0))
   ])
 }
+
+it('只接受原版 1080 与高清版 2160 两种长图宽度', () => {
+  for (const width of [1080, 2160]) {
+    expect(checkImage(makeFixture([], false, width))).toBe(true)
+    expect(checkImage(makeFixture([starCredit], false, width))).toBe(true)
+  }
+  for (const width of [0, 1079, 1081, 1620, 2159, 2161, 3240]) {
+    expect(checkImage(makeFixture([starCredit], false, width))).toBe(false)
+  }
+})
 
 it('仅接受完整的应用长图，校验每个 PNG 块和结尾', () => {
   const png = makeFixture()
@@ -65,18 +75,18 @@ it('当天导出报告按范围区分，同名文件和已登记的路径都避�
       return entry
     }
   } as unknown as AppRepository
-  const title = '我的跑团报告 · 2022 年-全桌'
+  const title = '跑团报告 · 2022 年-全桌'
   const png = makeFixture([starCredit])
   try {
     const first = archiveImage(repo, title, png)
-    expect(path.basename(first.path)).toMatch(/^\d{8}-COC-我的跑团报告 · 2022 年-全桌\.png$/)
+    expect(path.basename(first.path)).toMatch(/^\d{8}-COC-跑团报告 · 2022 年-全桌\.png$/)
     const second = archiveImage(repo, title, png)
     expect(second.path).toBe(first.path.replace('.png', ' (2).png'))
     expect(fs.readFileSync(first.path)).toEqual(png)
     fs.unlinkSync(second.path)
     expect(archiveImage(repo, title, png).path).toBe(first.path.replace('.png', ' (3).png'))
-    expect(archiveImage(repo, title.replace('全桌', '个人'), png).path).toBe(
-      first.path.replace('全桌', '个人')
+    expect(archiveImage(repo, '我的跑团报告 · 2022 年-个人', png).path).toBe(
+      first.path.replace('跑团报告', '我的跑团报告').replace('全桌', '个人')
     )
   } finally {
     for (const entry of entries) {

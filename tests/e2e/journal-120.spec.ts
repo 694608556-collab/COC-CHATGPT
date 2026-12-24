@@ -28,7 +28,7 @@ test('桌面档案与撤销、年度报告和合并', async () => {
     await page.reload()
     const btn = (name: string) => page.getByRole('button', { name, exact: true })
     await btn('跑团档案').click()
-    await btn('年度报告').click()
+    await btn('跑团报告').click()
     await btn('生成报告').click()
     const grades = page.locator('.jr-panel article .annual-grades')
     await expect(grades.locator('.annual-score')).toHaveText(

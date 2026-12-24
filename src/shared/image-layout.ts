@@ -8,7 +8,13 @@ type Section =
   | { label: string; kind: 'grid'; columns: number; values: Pair[] }
   | { label: string; kind: 'lines'; values: Pair[] }
 
+export interface ExcerptLine {
+  name?: string
+  text: string
+}
+
 export interface ImageContent {
+  excerpt?: readonly ExcerptLine[]
   investigator?: true
   report?: ReportImage
   title: string
@@ -39,7 +45,7 @@ export interface ReportImage {
 }
 
 export function hasStarHeader(content: ImageContent): boolean {
-  return content.investigator === true || !!content.report
+  return content.investigator === true || !!content.report || !!content.excerpt
 }
 
 function graded(report: ReportImage) {
@@ -85,9 +91,16 @@ export function reportDetail(report: ReportImage) {
   return prefix + (total ? '占比按 ' + total + ' 次可判定结果计算' : '暂无可判定结果，暂不计算占比')
 }
 
+export function reportHeading(report: ReportImage) {
+  return {
+    name: report.personal ? '我的跑团报告' : '跑团报告',
+    period: report.year ? report.year + ' 年' : '历年合计'
+  }
+}
+
 export function reportContent(report: ReportImage): ImageContent {
-  const period = report.year ? report.year + ' 年' : '历年合计'
-  return { title: '我的跑团报告 · ' + period, kicker: 'COC 跑团记录簿', sections: [], report }
+  const { name, period } = reportHeading(report)
+  return { title: name + ' · ' + period, kicker: 'COC 跑团记录簿', sections: [], report }
 }
 
 const attributes: Record<keyof CharacterData['attrs'], string> = {
@@ -204,7 +217,14 @@ export function cardContent(card: CharacterData, modules: ModuleRecord[]): Image
   }
 }
 
-export function textContent(title: string, lines: string[]): ImageContent {
+function isPlainText(lines: string[] | ExcerptLine[]): lines is string[] {
+  return !lines.length || typeof lines[0] === 'string'
+}
+
+export function textContent(title: string, lines: string[] | ExcerptLine[]): ImageContent {
+  if (!isPlainText(lines)) {
+    return { title, kicker: 'COC 跑团记录簿', sections: [], excerpt: lines }
+  }
   return {
     title,
     kicker: 'COC 跑团记录簿',
@@ -362,6 +382,26 @@ export function planImage(ctx: Context, content: ImageContent) {
   text(margin, 42, content.kicker, starHeader ? '#ffdb88' : gold, font(28, 600), 44)
   names.forEach((s, i) => text(margin, 100 + i * 84, s, '#ffffff', font(62, 700), 84))
   y = heroHeight + 36
+  if (content.excerpt) {
+    // Keep names separate from multiline speech, including when names are hidden.
+    const nameFace = font(33, 600)
+    const bodyFace = font(33)
+    for (const { name, text: speech } of content.excerpt) {
+      if (name) {
+        for (const line of wrap(name, usable, nameFace)) {
+          text(margin, y, line, purple, nameFace, 52)
+          y += 52
+        }
+        y += 4
+      }
+      for (const line of wrap(speech, usable, bodyFace)) {
+        text(margin, y, line, ink, bodyFace, 54)
+        y += 54
+      }
+      y += 28
+    }
+    y += 8
+  }
   for (const group of content.sections) {
     if (group.label) {
       const top = y
@@ -576,9 +616,8 @@ export function planImage(ctx: Context, content: ImageContent) {
       y += 44
     }
     y += 26
-    const columnGap = 46,
-      rowGap = 42
-    const w = (usable - columnGap) / 2
+    const gap = 16
+    const w = (usable - gap) / 2
     const colors = [
       ['#6142a9', '#efe8ff'],
       ['#405e79', '#e2ecf6'],
@@ -593,8 +632,8 @@ export function planImage(ctx: Context, content: ImageContent) {
     const values = grades.map((g) => wrap(g.count + ' 次', w - 52, gradeFace))
     const tileHeight = (stacked ? 52 : 0) + Math.max(...values.map((v) => v.length)) * 58 + 70
     grades.forEach(({ label, percent }, i) => {
-      const x = margin + (w + columnGap) * (i % 2)
-      const top = y + (tileHeight + rowGap) * Math.floor(i / 2)
+      const x = margin + (w + gap) * (i % 2)
+      const top = y + (tileHeight + gap) * Math.floor(i / 2)
       const [color, fill] = colors[i]!
       paint(top, tileHeight, (c) => rounded(c, x, top, w, tileHeight, fill))
       text(x + 26, top + 12, label, color, gradeFace, 58)
@@ -603,9 +642,8 @@ export function planImage(ctx: Context, content: ImageContent) {
       )
       alignEnd(x + w - 26, top + tileHeight - 58, percent, color, percentFace, 42)
     })
-    // Fixed page coordinates keep the gradient continuous across PNG strips.
     const gridTop = y
-    const gridHeight = 2 * tileHeight + rowGap
+    const gridHeight = 2 * tileHeight + gap
     paint(gridTop, gridHeight, (c) => {
       c.save()
       c.translate(margin, gridTop)
@@ -648,11 +686,9 @@ export function planImage(ctx: Context, content: ImageContent) {
       ['发言最多的人员', report.personal ? '' : report.person]
     ] as Pair[]) {
       if (!detail) continue
-      const month = label === '最活跃月份'
-      const face = month ? gradeFace : font(32, 600)
-      text(margin, y, label, month ? ink : muted, month ? gradeFace : font(32), 52)
-      for (const s of wrap(detail, usable - 270, face)) {
-        alignEnd(right, y, s, ink, face, 52)
+      text(margin, y, label, ink, gradeFace, 52)
+      for (const s of wrap(detail, usable - 270, gradeFace)) {
+        alignEnd(right, y, s, purple, gradeFace, 52)
         y += 52
       }
       y += 16

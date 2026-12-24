@@ -113,7 +113,7 @@ test('主导航直接进入档案，栏目切换和调查员生涯返回保留�
     await switchTab(panel, page, '跑团日历')
     await checkRow(panel.locator('.jr-month'))
     await page.screenshot({ path: info.outputPath('journal-calendar.png') })
-    await switchTab(panel, page, '年度报告')
+    await switchTab(panel, page, '跑团报告')
     await checkRow(panel.locator('.jr-scroll .jr-picks'))
     await page.screenshot({ path: info.outputPath('journal-year.png') })
     await button('关闭跑团档案').click()

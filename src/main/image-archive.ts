@@ -4,7 +4,8 @@ import { createHash, randomUUID } from 'node:crypto'
 import type { AppRepository } from './repository'
 import { ArchivePathService } from './archive-path'
 import { AppError } from '../shared/errors'
-import { imageName, starCredit } from '../shared/image-png'
+import { imageWidth } from '../shared/image-layout'
+import { imageName, pngWidth, starCredit } from '../shared/image-png'
 
 const allowedCredit = Buffer.from(starCredit, 'latin1')
 
@@ -20,10 +21,11 @@ export function checkImage(bytes: Uint8Array): boolean {
     if (end + 4 > file.length || crc32(file.subarray(at + 4, end)) !== file.readUInt32BE(end)) return false
     const tag = file.toString('latin1', at + 4, at + 8)
     if (at === 8) {
+      const width = file.readUInt32BE(16)
       if (
         tag !== 'IHDR' ||
         count !== 13 ||
-        file.readUInt32BE(16) !== 1080 ||
+        (width !== imageWidth && width !== pngWidth) ||
         !file.readUInt32BE(20) ||
         file.subarray(24, 29).toString('hex') !== '0802000000'
       )
