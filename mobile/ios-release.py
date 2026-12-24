@@ -34,8 +34,11 @@ elif sys.argv[1] == "verify":
     app = Path(sys.argv[2])
     info = plistlib.loads((app / "Info.plist").read_bytes())
     assert info["CFBundleIdentifier"] == "coc.logbook"
-    assert info["CFBundleShortVersionString"] == "1.3.0" and info["CFBundleVersion"] == "75"
+    assert info["CFBundleShortVersionString"] == "1.3.0" and info["CFBundleVersion"] == "76"
     assert sorted(info["UIDeviceFamily"]) == [1, 2]
+    assert info.get("NSPhotoLibraryAddUsageDescription") and not info.get("NSPhotoLibraryUsageDescription")
+    assert b"saveImageToAlbum:" in (app / info["CFBundleExecutable"]).read_bytes()
+    assert b"saveImageToAlbum" in (app / "public/app.js").read_bytes()
     assert info["MinimumOSVersion"] == "15.0"
     assert info["DTPlatformName"] == "iphoneos"
     assert str(info.get("CAPACITOR_DEBUG", "")).lower() not in {"true", "yes", "1"}
