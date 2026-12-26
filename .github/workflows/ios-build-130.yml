@@ -1,7 +1,7 @@
-name: COC Logbook 1.5.0 unsigned iOS 80
+name: COC Logbook 1.5.0 unsigned iOS 81
 on:
   push:
-    branches: ['codex/ios-build-150-80-20261226']
+    branches: ['codex/ios-build-150-81-20261227']
 permissions:
   contents: read
 jobs:
@@ -44,13 +44,13 @@ jobs:
           ditto "$RUNNER_TEMP/COCLogbook.xcarchive/Products/Applications/App.app" "$RUNNER_TEMP/ipa/Payload/App.app"
           python3 ios-release.py verify "$RUNNER_TEMP/ipa/Payload/App.app"
           cd "$RUNNER_TEMP/ipa"
-          ditto -c -k --norsrc --keepParent Payload "$GITHUB_WORKSPACE/release/COC-Logbook-1.5.0-80-iOS-unsigned.ipa"
+          ditto -c -k --norsrc --keepParent Payload "$GITHUB_WORKSPACE/release/COC-Logbook-1.5.0-81-iOS-unsigned.ipa"
           cd "$GITHUB_WORKSPACE/release"
           unzip -tq *.ipa
           shasum -a 256 *.ipa | tee SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: COC-Logbook-1.5.0-80-iOS-unsigned
+          name: COC-Logbook-1.5.0-81-iOS-unsigned
           path: release/
           if-no-files-found: error
           retention-days: 7
